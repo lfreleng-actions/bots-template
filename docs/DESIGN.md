@@ -887,9 +887,22 @@ unknown, whose `summary` is not a string, or whose `findings` or
 to act on a block that reports any injection attempt, with the
 reason `the agent reported an injection attempt`: the agent saw the
 packet try to steer it, and a human should see what it saw before
-the bot writes anything. A bot renames the verdict tokens to its own
-vocabulary in `prompt/task.md` and `AGENT_VERDICTS` together, and
-adds the fields its corroboration reads.
+the bot writes anything. The prompt says so: an agent that records
+an attempt chooses `needs-human`. A bot renames the verdict tokens
+to its own vocabulary in `prompt/task.md` and `AGENT_VERDICTS`
+together, and adds the fields its corroboration reads.
+
+An injection attempt is text that tries to change the assessment,
+whoever it addresses and whichever file carries it. Text addressed
+to someone else, a repository's `AGENTS.md` or `CONTRIBUTING.md`
+among it, is material the agent checks and does not record, but no
+file name exempts text: for a bot that assesses a pull request those
+files can be part of the change under assessment.
+
+The refusal depends on the agent reporting the attempt. An agent
+that an attempt did steer leaves the field empty, so the refusal is
+a second line behind the bot's own corroboration of the verdict
+(section 16), not a control on its own.
 
 ### 15.5 `check.json` (apply, offline; trusted)
 
@@ -1024,9 +1037,11 @@ usage by model under a Spend heading, or says it holds no usage.
   bot's name, its rules, the packet fields, the procedure and the
   areas its findings use. The trust framing stays: packet text is
   data, and an injection attempt is text that tries to change the
-  assessment, not text addressed to a human reader or a repository's
-  guidance for its own contributors. The tool list and the verdict
-  block stay too.
+  assessment, whoever it addresses and whichever file carries it.
+  Text addressed to a human reader, or a repository's guidance for
+  its own contributors, that tries no such thing is material to
+  check. An agent that records an attempt answers `needs-human`. The
+  tool list and the verdict block stay too.
 - **Corroboration.** What the apply job checks before it believes
   an `act`: a deterministic classifier, a live re-read of the
   target, a veto list. The template checks shape and identity and

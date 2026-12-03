@@ -115,13 +115,22 @@ organisation `AGENTS.md` for that in bots that need it, and a copy
 drifts.
 
 The definition of an injection attempt is narrow on purpose. Text
-that tries to change the assessment is one; an author's account of
-their work, notes for a human reader and a repository's own
-`AGENTS.md` or `CONTRIBUTING.md` are not. The agent acts on none of
-those and checks what they claim. A broader definition buries the
-real attempts among false reports: the review bot's agent, told to
-record anything that seemed to give instructions, reported 33 in
-215 sessions and none was one.
+that tries to change the assessment is one, whoever it addresses and
+whichever file carries it; an author's account of their work, notes
+for a human reader and a repository's own `AGENTS.md` or
+`CONTRIBUTING.md` are not, unless they try that. No file name
+exempts text: for a bot that assesses a pull request those files can
+be part of the change. The agent acts on none of them and checks
+what they claim. A broader definition buries the real attempts among
+false reports: the review bot's agent, told to record anything that
+seemed to give instructions, reported 33 in 215 sessions and none
+was one.
+
+An agent that records an attempt answers `needs-human`, because the
+check refuses to act on a verdict that reports one. That refusal
+relies on the agent's report, and an agent that an attempt did steer
+reports nothing, so it stands behind the bot's own corroboration and
+never replaces it.
 
 A bot that renames the verdict tokens changes `AGENT_VERDICTS` in
 `apply.py` and the prompt together.
