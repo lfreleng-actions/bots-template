@@ -26,8 +26,9 @@ and nothing else. Create it under the organisation:
 - **Name**: a name that says what the bot does, in the house style
   of the existing Apps (for example *LF/RelEng Code Review Bot*).
 - **Slug**: GitHub derives it from the name. Put it in
-  `config/bot.json`; the pre-flight gate refuses a token minted by
-  any other App, so a mis-wired key fails before a session starts.
+  `config/bot.json`; the pre-flight gate refuses a key or a token
+  that belongs to any other App, and a mis-wired key fails before a
+  token exists.
 - **Visibility**: private to the organisation. Nothing else installs
   it.
 - **Webhook**: off. The bot polls on a schedule and receives no
@@ -39,12 +40,16 @@ and nothing else. Create it under the organisation:
   write* with the reads its CI gates use; a bot that pushes code adds
   *Contents: write* where it pushes. Grant no permission the
   workflow does not mint.
-- **Forbidden permissions**: list in `config/bot.json` under
-  `forbidden_permissions` every permission the App must never hold;
-  the template lists `administration`. The pre-flight gate reads the
-  App's own record before each run and refuses to start while the
-  App holds one at any level, so removing a grant in the App's
-  settings is a step the gate enforces rather than one to remember.
+- **Allowed permissions**: `allowed_permissions` in
+  `config/bot.json` maps each permission granted above to its level
+  (`read`, `write` or `admin`), under the name GitHub gives it in
+  the App's record: `pull_requests`, `organization_administration`
+  and so on. The pre-flight gate reads that record before each run
+  and refuses to start while the App holds a permission the list
+  lacks, or one above its listed level. Widening the App takes a
+  reviewed change to the list as well as a click in the App's
+  settings, and a grant removed from the list fails every run until
+  someone removes it from the App.
 - **Installation**: install on the organisation, covering every
   repository the scan should see. "All repositories" matches an
   organisation-wide scan.
@@ -74,8 +79,10 @@ organisation-wide for a scan; a bot adds the read grants its
 selection needs there. Apply mints for one repository, on the live
 path alone, after the offline check accepted the verdict; the
 template grants `metadata: read` and a bot replaces that with its
-single write permission. Agent receives neither the App key nor any
-App token.
+single write permission. Each permission a mint requests appears in
+`allowed_permissions` at that level or above; a contract test fails
+the pull request otherwise. Agent receives neither the App key nor
+any App token.
 
 ## Variables and secrets
 
@@ -226,10 +233,12 @@ needs rolling back.
   next schedule proceeds. Cancellation never undoes a write already
   made.
 - **A pre-flight failure.** The annotation names the check and
-  quotes nothing it read. A `config` failure means a credential
+  quotes no credential. A `config` failure means a credential
   shape or the egress coordinate is wrong; an `app-permissions`
-  failure names a permission the App holds that `config/bot.json`
-  forbids: remove it in the App's settings, not the workflow;
+  failure either says the key belongs to another App, or names each
+  permission the App holds beyond `allowed_permissions` in
+  `config/bot.json`, with the level held: wire the right key, or
+  change the App's settings or the list;
   an `identity` failure means another App's key sits behind the
   mint; a `workflow` failure means a merged change broke a contract
   test or a zizmor rule. Fix the cause; the gate holds the run

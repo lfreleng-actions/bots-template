@@ -43,7 +43,7 @@ the same three placeholders and kept everything else.
 | `.github/workflows/testing.yaml`       | Secretless PR plumbing, manual agent dry run, offline suite, docs build                    | Keep; forward any input the manual dry run needs                              |
 | `.github/workflows/documentation.yaml` | MkDocs build and GitHub Pages deployment                                                   | Keep                                                                          |
 | `prompt/task.md`                       | The agent's task, with `replace` markers and the verdict block                             | Replace the marked parts; keep the trust framing and the block                |
-| `config/bot.json`                      | The App slug the gate checks tokens against, and forbidden grants                          | Replace the slug; extend the forbidden list                                   |
+| `config/bot.json`                      | The App slug the gate checks keys and tokens against, and the permissions the App may hold | Replace the slug; list what the bot's mints request                           |
 | `config/excluded-repos.txt`            | Repositories the scan skips                                                                | Adapt                                                                         |
 | `tools/copilot-cli/`                   | `package.json`, `package-lock.json` and `.npmrc` pinning the CLI                           | Keep; bump through the lockfile                                               |
 | `scripts/prepare.py`                   | Placeholder selection: writes `selection.json`, `matrix.json`, `selection-summary.md`      | Replace `select_targets`; keep the files and the entry shape                  |
@@ -101,8 +101,9 @@ read`; a bot swaps in the one write permission its action needs.
    one write, `scripts/report.py` renders the columns the results
    carry. Keep the arguments and the files each writes; the workflow
    and the shared modules depend on them. Set the write mint's
-   permission in `bot.yaml` and add the read grants the selection
-   needs to the read mint.
+   permission in `bot.yaml`, add the read grants the selection
+   needs to the read mint, and list each in `allowed_permissions`
+   in `config/bot.json`.
 5. **Create the App** with the least permissions the bot needs
    (Metadata read plus the bot's own) and install it on the
    organisation. [Setup](docs/setup/README.md) walks through it.

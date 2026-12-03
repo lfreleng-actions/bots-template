@@ -20,15 +20,15 @@ Five commands:
                      checked out workflow files and audits them with
                      zizmor
 ``config``           checks ``config/bot.json`` and the credential shapes
-``app-permissions``  checks the App's own grants include none that
-                     ``config/bot.json`` forbids
+``app-permissions``  checks the App key belongs to the configured App,
+                     which holds no grant ``config/bot.json`` disallows
 ``identity``         checks the App that minted a token is the
                      configured one
 ``token``            checks a minted token cannot push to or administer
                      a repository the token is scoped to
 
 Each prints what it checked, one line per check, and nothing else:
-no value a check read is ever echoed.
+no credential a check read is ever echoed.
 """
 
 from __future__ import annotations
@@ -59,16 +59,19 @@ MAX_CONFIG_BYTES = 64 * 1024
 ZIZMOR_TIMEOUT = 300
 # GitHub App permission names: lower-case words joined by underscores.
 PERMISSION_RE = re.compile(r"^[a-z]+(?:_[a-z]+)*$")
-CONFIG_KEYS = frozenset({"app_slug", "description", "forbidden_permissions"})
+# The levels GitHub grants an App permission at, lowest first.
+LEVELS = ("read", "write", "admin")
+CONFIG_KEYS = frozenset({"app_slug", "description", "allowed_permissions"})
 
 
 class Drift(Exception):
     """The boundary no longer holds; the run must not continue."""
 
 
-def say(check: str) -> None:
-    """Record one passed check."""
-    print(f"preflight: ok  {check}")
+def say(check: str, *, quiet: bool = False) -> None:
+    """Record one passed check, unless an earlier step already printed it."""
+    if not quiet:
+        print(f"preflight: ok  {check}")
 
 
 def load_config(path: Path) -> dict[str, Any]:
@@ -86,7 +89,7 @@ def load_config(path: Path) -> dict[str, Any]:
     return cast("dict[str, Any]", parsed)
 
 
-def check_config(path: Path) -> dict[str, Any]:
+def check_config(path: Path, *, quiet: bool = False) -> dict[str, Any]:
     """The bot configuration names one App slug and nothing unexpected."""
     config = load_config(path)
     slug = config.get("app_slug")
@@ -95,25 +98,22 @@ def check_config(path: Path) -> dict[str, Any]:
     unknown = set(config) - CONFIG_KEYS
     if unknown:
         raise Drift(f"config: unexpected keys {sorted(unknown)}")
-    if "forbidden_permissions" in config:
-        names: Any = config["forbidden_permissions"]
-        if not isinstance(names, list) or not all(
-            isinstance(name, str) and PERMISSION_RE.fullmatch(name)
-            for name in cast("list[Any]", names)
-        ):
-            raise Drift(
-                "config: forbidden_permissions is not a list of permission names"
-            )
-    say(f"config names app slug {slug}")
+    allowed: Any = config.get("allowed_permissions", {})
+    if not isinstance(allowed, dict) or not all(
+        PERMISSION_RE.fullmatch(name) and level in LEVELS
+        for name, level in cast("dict[str, Any]", allowed).items()
+    ):
+        raise Drift(
+            "config: allowed_permissions does not map permission names "
+            f"to {', '.join(LEVELS)}"
+        )
+    say(f"config names app slug {slug}", quiet=quiet)
     return config
 
 
-def forbidden_permissions(config: dict[str, Any]) -> list[str]:
-    """The App permissions a checked configuration forbids; none if absent."""
-    return [str(name) for name in config.get("forbidden_permissions", [])]
-
-
-def check_credentials(client_id: str, private_key: str, copilot_token: str) -> None:
+def check_credentials(
+    client_id: str, private_key: str, copilot_token: str, *, quiet: bool = False
+) -> None:
     """Each credential has the shape of the thing it claims to be.
 
     The private key is checked for PEM markers and a plausible length
@@ -131,7 +131,7 @@ def check_credentials(client_id: str, private_key: str, copilot_token: str) -> N
             raise Drift("credentials: BOT_APP_PRIVATE_KEY has an implausible length")
     if copilot_token and not copilot_token.startswith("github_pat_"):
         raise Drift("credentials: copilot_token is not a fine-grained PAT")
-    say("credential shapes")
+    say("credential shapes", quiet=quiet)
 
 
 def check_egress(policy: str, allow_config: str, allow_list: str) -> None:
@@ -204,41 +204,55 @@ def run_zizmor(root: Path) -> None:
     say("zizmor audit clean")
 
 
-def check_app_permissions(forbidden: list[str], grants: dict[str, Any]) -> None:
-    """The App holds none of the forbidden permissions, at any level.
+def check_app_permissions(allowed: dict[str, str], grants: dict[str, Any]) -> None:
+    """The App holds only what the list names, each at its level or below.
 
-    An App holds its permissions on every installation at once, so a
-    grant a bot has stopped using still reaches every repository it is
-    installed on until someone removes it in the App's settings.
+    An App holds its permissions on every installation at once. A
+    list of what it may hold catches what a list of what it may not
+    hold cannot: a grant nobody named, and a level that crept up.
     """
-    held = sorted(name for name in forbidden if name in grants)
-    if held:
+    beyond: list[str] = []
+    for name, held in sorted(grants.items()):
+        limit = allowed.get(name)
+        if limit and held in LEVELS and LEVELS.index(held) <= LEVELS.index(limit):
+            continue
+        beyond.append(f"{name}: {held}" + (f" (allowed {limit})" if limit else ""))
+    if beyond:
         raise Drift(
-            f"app-permissions: the App holds forbidden permission(s) "
-            f"{', '.join(held)}; remove them in the App's settings"
+            "app-permissions: the App holds more than allowed_permissions "
+            f"allows: {', '.join(beyond)}; change the App's settings or the list"
         )
-    say(f"App holds none of {len(forbidden)} forbidden permission(s)")
+    say(f"App holds {len(grants)} permission(s), each within allowed_permissions")
 
 
 def run_app_permissions(config_path: Path) -> None:
-    """Read the App's grants with a fresh JWT and refuse a forbidden one."""
-    forbidden = forbidden_permissions(check_config(config_path))
-    if not forbidden:
-        say("config forbids no App permission")
+    """Read the App's record with a fresh JWT; refuse a stranger or an excess.
+
+    The ``config`` command ran first in the same job, so the checks
+    this repeats print nothing.
+    """
+    config = check_config(config_path, quiet=True)
+    if "allowed_permissions" not in config:
+        say("config lists no allowed permissions; the App's grants are unchecked")
         return
     client_id = os.environ.get("BOT_APP_CLIENT_ID", "")
     private_key = os.environ.get("BOT_APP_PRIVATE_KEY", "")
     if not client_id or not private_key:
         raise Drift("app-permissions: needs the App's client id and private key")
-    check_credentials(client_id, private_key, "")
+    check_credentials(client_id, private_key, "", quiet=True)
     try:
         record = bot_app.app_record(client_id, private_key)
     except bot_app.AppError as exc:
         raise Drift(f"app-permissions: {exc}") from None
-    grants = record.get("permissions")
+    slug, grants = record.get("slug"), record.get("permissions")
+    if slug != config["app_slug"]:
+        owner = f"App {slug}" if isinstance(slug, str) else "an App with no slug"
+        raise Drift(
+            f"app-permissions: the key belongs to {owner}, not {config['app_slug']}"
+        )
     if not isinstance(grants, dict):
         raise Drift("app-permissions: the App record carries no permissions")
-    check_app_permissions(forbidden, cast("dict[str, Any]", grants))
+    check_app_permissions(config["allowed_permissions"], cast("dict[str, Any]", grants))
 
 
 def check_identity(expected_slug: str, minted_slug: str) -> None:
@@ -315,7 +329,7 @@ def command_config(args: argparse.Namespace) -> None:
 
 
 def command_app_permissions(args: argparse.Namespace) -> None:
-    """``app-permissions``: the App holds no forbidden permission."""
+    """``app-permissions``: the configured App holds only what is allowed."""
     run_app_permissions(args.config)
 
 
@@ -348,7 +362,7 @@ def main(argv: list[str] | None = None) -> None:
     config.set_defaults(handler=command_config)
 
     permissions = commands.add_parser(
-        "app-permissions", help="the App holds no forbidden permission"
+        "app-permissions", help="the App is the configured one, within its list"
     )
     permissions.add_argument("--config", type=Path, required=True)
     permissions.set_defaults(handler=command_app_permissions)

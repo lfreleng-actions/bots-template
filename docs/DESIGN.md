@@ -184,7 +184,8 @@ before any `create-github-app-token` step, and fails the run closed.
 | Before the read mint | `zizmor --persona auditor` on the checked-out workflows: zero findings                           | Expression injection, `pull_request_target`, cache poisoning, anything the contract tests do not name                                                                                                         |
 | Before the read mint | `config/bot.json` is a small object naming one lower-case slug                                   | A config edit that points identity checks at a different App                                                                                                                                                  |
 | Before the read mint | Credential shapes: client id pattern, PEM markers and plausible key length, `github_pat_` prefix | The wrong secret under the right name; values are never printed                                                                                                                                               |
-| Before the read mint | `GET /app` with a one-minute JWT: the App holds no `forbidden_permissions` entry, at any level   | A permission the bot no longer needs, left on an App that holds it on every installation at once                                                                                                              |
+| Before the read mint | `GET /app` with a one-minute JWT: the record's slug equals `config/bot.json`                     | Another App's private key wired into this workflow, before any token exists                                                                                                                                   |
+| Before the read mint | The same record: the App holds nothing beyond `allowed_permissions`, by name and by level        | A grant nobody listed, or a level raised from read to write, on an App that holds it on every installation at once                                                                                            |
 | Before the read mint | Block mode has a commit-pinned allow-list coordinate and a loaded list                           | An allow-list absent without an error, or pinned to a moving branch                                                                                                                                           |
 | Before the read mint | A live run's `assets_sha` equals `job.workflow_sha`                                              | A reviewed workflow executing unreviewed scripts through `assets_ref`                                                                                                                                         |
 | After the read mint  | The `app-slug` the mint returns equals `config/bot.json`                                         | Another App's private key wired into this workflow                                                                                                                                                            |
@@ -198,12 +199,16 @@ uv-managed Python from `releases.astral.sh` (pinned and hash-checked
 by uv) that every later uv call takes by absolute path, so nothing in
 the job's environment can choose the interpreter, and a `zizmor`
 install from PyPI; the allow-list already carries both hosts.
-Everything it checks is a file already on the runner, a value the
-workflow already holds, or the App's own record, which it reads from
-`api.github.com` with a JWT that lapses after a minute; it
-introduces nothing new to trust. A run it fails is a run that must
-not proceed, and the error annotation names the check without
-quoting what the check read.
+Most of what it checks is a file already on the runner or a value
+the workflow already holds. The App's own record is neither, and
+reading it widens what the gate trusts in two ways. The gate hands
+the App's private key to `/usr/bin/openssl`, named by path rather
+than found on `PATH`, to sign a JWT that lapses after a minute. It
+then makes its first network call, to `api.github.com`, the host the
+mint that follows also calls. The `python3` that runs the step still
+comes from `PATH`, as it does for the `config` command. A run the
+gate fails is a run that must not proceed, and the error annotation
+names the check without quoting a credential it read.
 
 The gate is not where policy lives. It verifies that the workflow
 still has the shape the design and tests describe; the design and
@@ -226,18 +231,36 @@ narrow as that bot. Never widen one bot's App for another; create a
 new App.
 
 The slug lives in `config/bot.json`, a small object with `app_slug`
-and an optional `description`; the pre-flight gate refuses a token
-minted by any other App, twice per target: after the read mint and
-before the write.
+and an optional `description`; the pre-flight gate refuses a key or
+a token that belongs to any other App: once before the read mint,
+from the App's own record, then after the read mint and before the
+write, from the slug each mint returns.
 
-The same file may carry `forbidden_permissions`, a list of GitHub
-App permission names the App must not hold at any level; absent
-means none. An App holds its permissions on every installation at
-once, so a grant a bot stops needing still reaches every repository
-the App can see until someone removes it in the App's settings.
-The gate reads the App's own record before the read mint and fails
-the run while it holds one. The template forbids `administration`:
-no bot of this shape creates, renames or configures repositories.
+The same file may carry `allowed_permissions`, an object that maps
+each GitHub App permission the App may hold to the highest level it
+may hold it at: `read`, `write` or `admin`. An App holds its
+permissions on every installation at once, and a grant reaches every
+repository the App can see until someone removes it in the App's
+settings. Before the read mint the gate reads the App's own record
+and fails the run while the App holds a permission the object does
+not list, or holds one above its listed level, naming each. A list
+of what the App may hold catches what a list of what it must not
+hold cannot: a grant nobody thought to name, a grant GitHub adds
+later, and `contents: read` becoming `write`. A listed permission
+the App does not hold is no fault. An empty object allows nothing;
+without the key the gate leaves the App's grants unchecked and says
+as much in the log.
+
+The same read compares the record's `slug` with `app_slug`, which
+catches a key that belongs to another App before the first mint
+rather than after it.
+
+The template lists `contents: read` and `metadata: read`, which is
+what its two mints request. A contract test fails any mint that
+requests a permission the list lacks, or a level above the listed
+one, and the gate re-runs that test. A bot that adds a
+`permission-*` grant to a mint adds the same permission and level
+to the list.
 
 The calling workflow names the credentials by role, never by App or
 repository: `vars.BOT_APP_CLIENT_ID` and `secrets.BOT_APP_PRIVATE_KEY`.
@@ -478,16 +501,23 @@ a job failure.
 The run-time checks of section 4, as five commands: `workflow`
 (contract tests and zizmor from the pinned checkout), `config`
 (`config/bot.json`, credential shapes, egress coordinate, live
-assets skew), `app-permissions` (the App's own grants against
-`forbidden_permissions`), `identity` (the minted slug) and `token`
-(a read token cannot push). Each prints one line per check and
-nothing else; no value a check read is ever echoed. The workflow
-calls them under the template's credential names, which the
-contract tests pin.
+assets skew), `app-permissions` (the App's own record against
+`app_slug` and `allowed_permissions`), `identity` (the minted slug)
+and `token` (a read token cannot push). Each prints one line per
+check and nothing else; no credential a check read is ever echoed.
+The workflow calls them under the template's credential names,
+which the contract tests pin.
 
 `app-permissions` reads the App's own record through `bot_app.py`
-(§7.6). A failed read, or a record without `permissions`, fails the
-run. A configuration that forbids nothing makes no request.
+(§7.6). A failed read, a record whose `slug` is not the configured
+one, or a record without `permissions` fails the run. So does a
+permission the App holds that `allowed_permissions` does not list,
+or holds above its listed level; the message names each as
+`name: held`, with the allowed level where the list has one. A
+configuration without the key makes no request and needs no
+credential. The command runs straight after `config` in the same
+job, and prints one line of its own rather than repeating that
+command's.
 
 ### 7.5 `ledger.py`
 
@@ -766,7 +796,7 @@ assets.
 | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Top level       | Default `permissions: {}`; concurrency separates dry runs from live runs; every action pinned to a commit; every checkout drops credentials; `harden-runner` leads every job                                                                                                                                                               |
 | Prepare         | Live runs require the App; the read token holds no write; the gate runs after pinning and before the read mint under the template credential names; zizmor at a fixed version; the ledger comes from the native token before selection; `skip_agent` and an empty selection stop the sessions; the full provenance set reaches the outputs |
-| Mint provenance | Every mint's `owner` is the trusted `org` input; the write mint's scope is one recorded repository                                                                                                                                                                                                                                         |
+| Mint provenance | Every mint's `owner` is the trusted `org` input; the write mint's scope is one recorded repository; no mint requests a permission, or a level, beyond `allowed_permissions`                                                                                                                                                                |
 | Agent           | No App key; read permissions alone; budget and fan-out come from prepare; evidence arrives by ID and passes verification before use; the prompt comes from the pinned assets; the CLI invocation carries the allow and deny lists; the session artifact name stays stable per key; cleanup never gates apply                               |
 | Apply           | Runs for every entry after the agent; evidence passes verification before the session fetch; the write mint runs on the live path alone; every entry uploads a typed result                                                                                                                                                                |
 | Report          | Gathers namespaced results; the ledger artifact has a fixed name and long retention                                                                                                                                                                                                                                                        |
@@ -793,7 +823,7 @@ no credential; the `prek` hook runs it on every commit.
                                          regression, docs build
 .github/workflows/documentation.yaml     mkdocs to GitHub Pages
 prompt/task.md                           agent task, with replace markers
-config/bot.json                          App slug and forbidden grants (§5.1)
+config/bot.json                          App slug and allowed grants (§5.1)
 config/excluded-repos.txt                repositories the scan skips
 tools/copilot-cli/                       pinned CLI lockfile
 scripts/bot_github.py                    shared: gh wrapper (§7.1)

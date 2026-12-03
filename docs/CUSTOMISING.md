@@ -17,14 +17,14 @@ first; every rule below follows from them.
 
 | Path                                                       | Action      | Notes                                                                                                                                                 |
 | ---------------------------------------------------------- | ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `.github/workflows/bot.yaml`                               | **Adapt**   | Rename; change the `bot-` artifact prefix; edit the four steps marked `Replace`; set the write mint's permission; add read grants to the read mint    |
+| `.github/workflows/bot.yaml`                               | **Adapt**   | Rename; change the `bot-` artifact prefix; edit the four steps marked `Replace`; set the mints' grants and list each in `config/bot.json`             |
 | `.github/workflows/bot-cron.yaml`                          | **Adapt**   | Rename; uncomment and set the schedule; add dispatch inputs and forward them; the header comment lists the steps                                      |
 | `.github/workflows/testing.yaml`                           | **Keep**    | Forward any new input the manual dry run should take; keep the pull request legs secretless                                                           |
 | `.github/workflows/documentation.yaml`                     | **Keep**    | Deploys `docs/` to Pages from `main`                                                                                                                  |
 | `.github/workflows/release*.yaml`                          | **Keep**    | Release drafter and tag release                                                                                                                       |
 | `.github/workflows/openssf-scorecard.yaml`                 | **Keep**    | Scorecard badge                                                                                                                                       |
 | `prompt/task.md`                                           | **Replace** | Fill every `replace` marker; keep the trust framing, the tool list and the verdict block                                                              |
-| `config/bot.json`                                          | **Replace** | The App slug, and the App permissions the gate refuses in `forbidden_permissions`; `description` is optional and the gate refuses any other key       |
+| `config/bot.json`                                          | **Replace** | The App slug, and what the App may hold in `allowed_permissions`; `description` is optional and the gate refuses any other key                        |
 | `config/excluded-repos.txt`                                | **Adapt**   | The repositories the scan skips                                                                                                                       |
 | `tools/copilot-cli/`                                       | **Keep**    | Bump the CLI by regenerating the lockfile in a reviewed pull request                                                                                  |
 | `scripts/prepare.py`                                       | **Replace** | `select_targets`; keep the arguments, the three output files and the five target keys                                                                 |
@@ -202,8 +202,9 @@ keeps the provenance contract:
   step uses the token.
 - `MintProvenanceContracts` in the tests enumerates every
   `create-github-app-token` step; the new one must pass
-  `test_every_mint_owner_is_the_trusted_org_input` and the write
-  scope test, or the tests change together with the design.
+  `test_every_mint_owner_is_the_trusted_org_input`, the write
+  scope test and `test_no_mint_asks_for_more_than_the_config_allows`,
+  or the tests change together with the design.
 
 A mint in the agent job fails `test_agent_holds_no_app_key` and is
 never acceptable.
@@ -226,13 +227,21 @@ such:
 Propose a check with no bot-specific content to the template; the
 other bots then inherit it.
 
-A permission the bot's App must never hold needs no new command:
-list it in `forbidden_permissions` in `config/bot.json`, using the
-name GitHub gives it in the App's record (`administration`,
+The permissions the bot's App may hold need no new command:
+`allowed_permissions` in `config/bot.json` maps each one to its
+highest level (`read`, `write` or `admin`), under the name GitHub
+gives it in the App's record (`pull_requests`,
 `organization_administration` and so on). The `app-permissions`
-command then fails every run while the App holds it, at any level.
-Keep `administration` in the list unless the bot's one write
-genuinely needs it.
+command then fails every run while the App holds a permission the
+list lacks, or one above its listed level.
+
+When a bot adds a `permission-*` grant to a mint, it adds the same
+permission and level to `allowed_permissions`: `permission-issues:
+'write'` in `bot.yaml` becomes `"issues": "write"` in the list.
+`MintProvenanceContracts` fails a mint that requests more than the
+list allows, and the App itself needs the grant in its settings.
+Removing a grant runs the other way: take it out of the mint and
+the list, then out of the App, which the gate refuses until then.
 
 ## Adding a configuration file
 

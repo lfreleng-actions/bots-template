@@ -402,9 +402,13 @@ jobs:
             --assets-sha "$ASSETS_SHA" "${extra[@]}"
 
       # An App holds its permissions on every installation at once, so
-      # a grant the bot no longer needs is refused here, before any
-      # token exists. The step reads the App's own record with a
-      # one-minute JWT and prints neither the key nor the JWT.
+      # this step reads the App's own record before any token exists.
+      # It fails unless the record's slug is the one config/bot.json
+      # names, which catches a mis-wired key before the first mint.
+      # It fails, too, while the App holds a permission that
+      # allowed_permissions in that file does not list, or holds one
+      # above its listed level. The JWT that reads the record lasts a
+      # minute; the step prints neither it nor the key.
       - name: 'Pre-flight: App permissions'
         if: inputs.github_app_client_id != ''
         env:
@@ -415,7 +419,8 @@ jobs:
             --config bot-assets/config/bot.json
 
       # Read-only. A bot that needs more reads adds permission-*: read
-      # grants here; nothing in this job may hold a write.
+      # grants here, and the same permissions to allowed_permissions
+      # in config/bot.json; nothing in this job may hold a write.
       - name: 'Mint read-only App token'
         id: app-token
         if: inputs.github_app_client_id != ''
@@ -864,7 +869,8 @@ jobs:
       # the verdict. Replace the placeholder grant with the single
       # write permission the bot's action needs (for example
       # permission-pull-requests: 'write' or permission-issues:
-      # 'write'); everything else stays read.
+      # 'write'), and add it at that level to allowed_permissions in
+      # config/bot.json; everything else stays read.
       - name: 'Mint write token'
         id: write-token
         if: >-
