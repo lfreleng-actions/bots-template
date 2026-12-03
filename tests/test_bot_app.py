@@ -40,6 +40,18 @@ def unpad(part: str) -> bytes:
     return base64.urlsafe_b64decode(part + "=" * (-len(part) % 4))
 
 
+def run_openssl(*args: str, stdin: str | None = None) -> str:
+    """Run the openssl the module names; its output, or an error on failure."""
+    return subprocess.run(
+        [str(bot_app.OPENSSL), *args],
+        input=stdin,
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=30,
+    ).stdout
+
+
 class FakeReply:
     """What the opener's ``open`` returns: a context manager with a body."""
 
@@ -156,47 +168,35 @@ class JwtTest(unittest.TestCase):
         self.assertIn("exit 1", str(caught.exception))
         self.assertNotIn(KEY, str(caught.exception))
 
-    def test_signs_with_the_key_format_a_github_app_issues(self) -> None:
-        """A PKCS#1 key the credential check accepts signs, and verifies.
+    def issued_key(self) -> str:
+        """A fresh PKCS#1 key, the format GitHub issues an App; skips without openssl.
 
         OpenSSL 3's ``genrsa`` writes PKCS#8, which the gate refuses;
         LibreSSL's writes PKCS#1 and has no ``-traditional``.
         """
-        binary = str(bot_app.OPENSSL)
-        if not Path(binary).is_file():
-            self.skipTest(f"{binary} is not installed")
-
-        def openssl(*args: str, stdin: str | None = None) -> str:
-            return subprocess.run(
-                [binary, *args],
-                input=stdin,
-                capture_output=True,
-                text=True,
-                check=True,
-                timeout=30,
-            ).stdout
-
-        key = openssl("genrsa", "2048")
+        if not Path(str(bot_app.OPENSSL)).is_file():
+            self.skipTest(f"{bot_app.OPENSSL} is not installed")
+        key = run_openssl("genrsa", "2048")
         if not key.startswith(preflight.PEM_HEAD):
-            key = openssl("pkey", "-traditional", stdin=key)
-        with redirect_stdout(io.StringIO()):
-            preflight.check_credentials(CLIENT_ID, key, "")
+            key = run_openssl("pkey", "-traditional", stdin=key)
+        return key
+
+    def assert_signs(self, key: str, variants: dict[str, str]) -> None:
+        """Each stored form of ``key`` passes the shape check, signs and verifies."""
         with tempfile.TemporaryDirectory() as holder:
             root = Path(holder)
             (root / "public.pem").write_text(
-                openssl("pkey", "-pubout", stdin=key), encoding="utf-8"
+                run_openssl("pkey", "-pubout", stdin=key), encoding="utf-8"
             )
             (root / "data").write_bytes(b"header.payload")
-            for name, variant in (
-                ("as issued", key),
-                ("crlf", key.replace("\n", "\r\n")),
-                ("no trailing newline", key.rstrip("\n")),
-            ):
+            for name, variant in variants.items():
                 with self.subTest(key=name):
+                    with redirect_stdout(io.StringIO()):
+                        preflight.check_credentials(CLIENT_ID, variant, "")
                     (root / "signature").write_bytes(
                         bot_app.sign_rs256(b"header.payload", variant)
                     )
-                    openssl(
+                    run_openssl(
                         "dgst",
                         "-sha256",
                         "-verify",
@@ -205,6 +205,39 @@ class JwtTest(unittest.TestCase):
                         str(root / "signature"),
                         str(root / "data"),
                     )
+
+    def test_signs_with_the_key_format_a_github_app_issues(self) -> None:
+        """A PKCS#1 key the credential check accepts signs, and verifies."""
+        key = self.issued_key()
+        self.assert_signs(
+            key,
+            {
+                "as issued": key,
+                "crlf": key.replace("\n", "\r\n"),
+                "no trailing newline": key.rstrip("\n"),
+            },
+        )
+
+    @unittest.expectedFailure
+    def test_signs_a_key_stored_with_escaped_newlines(self) -> None:
+        """A secret may hold the key on one line, its newlines written as ``\\n``.
+
+        The token action accepts that form and restores the newlines,
+        so a caller whose mint works must find the gate works too.
+        """
+        key = self.issued_key()
+        self.assert_signs(key, {"escaped newlines": key.strip().replace("\n", "\\n")})
+
+    @unittest.expectedFailure
+    def test_escaped_newlines_reach_openssl_as_newlines(self) -> None:
+        """The key openssl reads has real line breaks, whatever the secret held."""
+        signed = subprocess.CompletedProcess([], 0, stdout=b"sig", stderr=b"")
+        with (
+            patch.object(bot_app, "OPENSSL", sys.executable),
+            patch.object(bot_app.subprocess, "run", return_value=signed) as run,
+        ):
+            bot_app.sign_rs256(b"data", "first\\nsecond\nthird")
+        self.assertEqual(run.call_args.kwargs["input"], b"first\nsecond\nthird")
 
     def test_openssl_is_named_not_looked_up(self) -> None:
         """The binary handed the key is one fixed path, never a PATH lookup."""
