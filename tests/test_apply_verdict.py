@@ -145,7 +145,6 @@ class NestedAnswerTest(unittest.TestCase):
         text = " ```text\n an example\n ```\n\n" + fenced(ANSWER)
         self.assertEqual(apply.verdict_block(text), block(verdict="needs-human"))
 
-    @unittest.expectedFailure
     def test_a_list_item_that_ends_inside_its_fence_is_no_verdict(self) -> None:
         """De-indentation ends the item and its block, so the bare fence opens one."""
         example = fenced(json.dumps(block()))
@@ -164,7 +163,6 @@ class NestedAnswerTest(unittest.TestCase):
         text = "- Example:\n  ```text\n  content\n  ```\n\n" + fenced(ANSWER)
         self.assertEqual(apply.verdict_block(text), block(verdict="needs-human"))
 
-    @unittest.expectedFailure
     def test_a_block_inside_an_html_block_is_no_verdict(self) -> None:
         """An HTML block keeps its lines as they are, so a fence in one is no fence."""
         example = fenced(json.dumps(block()))

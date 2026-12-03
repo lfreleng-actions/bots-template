@@ -894,37 +894,48 @@ The final fenced block of `session-summary.md`, which must be `json`:
 
 The check walks the summary's fences once, pairing each opener with
 the next fence of the same character, at least as long, with nothing
-after it. The walk has to see each fence CommonMark sees outside a
-container, and no other: where the two disagree on whether a block
-is open, a block's content passes for a block. So it follows a fence
-with up to three spaces of indentation, takes a backtick run with a
+after it. The summary holds the whole session, the prompt's example
+block and every tool output among it, so the final block alone
+counts: when a fenced block of another kind follows the verdict, or
+the final fence never closes, there is no verdict, and an earlier
+`json` block never stands in for it.
+
+The walk has to agree with CommonMark on whether a block is open.
+Where the two differ, a block's content passes for a block, and an
+example reads as the verdict. So the walk follows a fence with
+up to three spaces of indentation, takes a backtick run with a
 backtick after it for no fence, lets spaces and tabs alone follow a
 closing fence, ends a line at a lone carriage return, and drops a
 leading byte order mark. An indented opener starts a block, so a
 first-column fence inside that block is its content and never a
-block of its own. The verdict's two fence lines start at the first
-column. An indented block can be a list
-item's content, and the check does not follow Markdown's containers
-to tell, so it follows such a block and never reads it as the
-verdict. The
-summary holds the whole session, the prompt's example block and
-every tool output among it, so the final block alone counts: when a
-fenced block of another kind follows the verdict, or the final fence
-never closes, there is no verdict, and an earlier `json` block never
-stands in for it.
+block of its own.
+
+The walk does not follow Markdown's containers, and where it would
+need them to tell, there is no verdict:
+
+- **A list item that may have ended.** An indented opener can sit in
+  a list item. A line indented less than the opener ends such an
+  item and the block with it, and what looks like the block's closer
+  then opens a new block. An indented block with such a line before
+  or at its closer gives no verdict.
+- **An HTML block.** It holds its lines as they are, so a fence in
+  one is no fence. A line that may start one, `<` and a letter, `/`,
+  `!` or `?`, opens a stretch that runs to the next blank line, or
+  past the text that ends its kind (`-->`, `?>`, `]]>`, `>`, or a
+  closing `pre`, `script`, `style` or `textarea` tag), whichever is
+  later. A fence inside that stretch gives no verdict. The stretch
+  errs long: a line that starts no HTML block costs a refusal at
+  most.
+- **The verdict's own fences.** Both start at the first column. An
+  indented block can be a list item's content, so the walk follows
+  it and never reads it as the verdict.
 
 Nor is there a verdict when a run of three backticks or tildes sits
 anywhere after the final block. No fence the walk follows can come
 after that block, so the run is a fence inside a blockquote or
 behind a list marker, one indented as code, or stray text. The
-prompt allows nothing
-after the verdict block, and an answer written in one of those
-places must not fall back to the block before it.
-
-The check reads lines, not rendered Markdown. A first-column fence
-inside an HTML block, a comment among them, still counts, though a
-rendered page may hide it. That hides nothing from the check itself,
-which reads the same lines whatever a page shows.
+prompt allows nothing after the verdict block, and an answer written
+in one of those places must not fall back to the block before it.
 
 Tool output cannot forge a final block for one reason: the CLI's
 exporter fences it with a run longer than any inside it. That is the
