@@ -103,37 +103,31 @@ class VerdictBlockTest(unittest.TestCase):
         decoy = f"````md\n```json\n{body}\n```\n````\n"
         self.assertIsNone(apply.verdict_block(decoy))
 
-    def test_unclosed_openers_take_linear_time(self) -> None:
-        """Four times the text takes about four times as long to read.
+    def read_times(
+        self, shapes: tuple[str, ...], small: int, call: str
+    ) -> list[tuple[float, float]]:
+        """How long each shape takes to read at ``small`` and at four times that.
 
-        Each adversarial shape is read at one size and at four times
-        that size, best of three each. Linear reading takes about four
-        times as long and quadratic about sixteen, so the larger read
-        may take at most eight times the smaller. A ratio holds on a
-        busy runner where a wall-clock limit does not. The last shape
-        is one long opener with many fences inside its block, which
-        comparing each against a fresh copy of the opener would make
-        quadratic. The timeout only keeps such a regression from
-        holding the suite.
+        ``shapes`` are expressions in ``n``, and ``call`` reads ``text``.
+        Each time is the best of three, in a child process whose
+        timeout only keeps a regression from holding the suite.
         """
+        lambdas = " ".join(f"lambda n: {shape}," for shape in shapes)
         script = (
             "import sys, time\n"
             f"sys.path.insert(0, {str(SCRIPTS)!r})\n"
-            "import apply\n"
+            "import apply, fence_walk\n"
+            "verdict = '```json\\n{}\\n```\\n'\n"
             "def best(text):\n"
             "    times = []\n"
             "    for _ in range(3):\n"
             "        start = time.perf_counter()\n"
-            "        assert apply.verdict_block(text) is None\n"
+            f"        {call}\n"
             "        times.append(time.perf_counter() - start)\n"
             "    return min(times)\n"
-            "shapes = (\n"
-            "    lambda n: 'x```json\\n' * (5 * n),\n"
-            "    lambda n: '```json\\n' * (2 * n),\n"
-            "    lambda n: '`' * (10 * n) + 'json\\n' + '```x\\n' * (2 * n),\n"
-            ")\n"
+            f"shapes = ({lambdas})\n"
             "for shape in shapes:\n"
-            "    print(best(shape(100_000)), best(shape(400_000)))\n"
+            f"    print(best(shape({small})), best(shape({4 * small})))\n"
         )
         try:
             ran = subprocess.run(
@@ -144,12 +138,56 @@ class VerdictBlockTest(unittest.TestCase):
                 check=True,
             )
         except subprocess.TimeoutExpired:
-            self.fail("verdict_block ran past two minutes")
+            self.fail("reading the summary ran past two minutes")
         timings = [line.split() for line in ran.stdout.splitlines()]
-        self.assertEqual(len(timings), 3)
-        for shape, (small, large) in enumerate(timings):
+        self.assertEqual(len(timings), len(shapes))
+        return [(float(small), float(large)) for small, large in timings]
+
+    def test_unclosed_openers_take_linear_time(self) -> None:
+        """Four times the text takes about four times as long to read.
+
+        Each adversarial shape is read at one size and at four times
+        that size, best of three each. Linear reading takes about four
+        times as long and quadratic about sixteen, so the larger read
+        may take at most eight times the smaller. A ratio holds on a
+        busy runner where a wall-clock limit does not. The last shape
+        is one long opener with many fences inside its block, which
+        comparing each against a fresh copy of the opener would make
+        quadratic.
+        """
+        shapes = (
+            "'x```json\\n' * (5 * n)",
+            "'```json\\n' * (2 * n)",
+            "'`' * (10 * n) + 'json\\n' + '```x\\n' * (2 * n)",
+        )
+        call = "assert apply.verdict_block(text) is None"
+        for shape, (small, large) in enumerate(self.read_times(shapes, 100_000, call)):
             with self.subTest(shape=shape):
-                self.assertLessEqual(float(large), 8 * float(small))
+                self.assertLessEqual(large, 8 * small)
+
+    @unittest.expectedFailure
+    def test_html_looking_lines_take_linear_time(self) -> None:
+        """Lines that may start an HTML block are read once, however many there are.
+
+        Each such line asks where its block ends: at a blank line, or
+        at the text that ends its kind. The first shape puts one long
+        blank line after many tags, which scanning that line again for
+        every tag makes quadratic. The others put the end of each kind
+        far from many starts. A twentieth of a second of slack keeps
+        the ratio from failing on reads too short to time well.
+        """
+        shapes = (
+            "'<div>\\n' * n + ' ' * (10 * n) + '\\n' + verdict",
+            "'<!--\\n' * (4 * n) + '-->\\n\\n' + verdict",
+            "'<?\\n' * (2 * n) + '?>\\n' * (2 * n) + '\\n' + verdict",
+            "'<!x\\n' * (3 * n) + ' ' * (5 * n) + '\\n>\\n\\n' + verdict",
+            "'<x\\n' * (5 * n) + verdict",
+            "('<div>\\n' + ' ' * 50 + 'x\\n') * (n // 4) + '\\n' + verdict",
+        )
+        call = "fence_walk.final_json_block(text)"
+        for shape, (small, large) in enumerate(self.read_times(shapes, 5_000, call)):
+            with self.subTest(shape=shape):
+                self.assertLessEqual(large, 8 * small + 0.05)
 
 
 class CheckVerdictTest(unittest.TestCase):
