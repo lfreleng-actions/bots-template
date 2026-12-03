@@ -237,7 +237,6 @@ class JwtTest(unittest.TestCase):
             bot_app.sign_rs256(b"data", "first\\nsecond\nthird")
         self.assertEqual(run.call_args.kwargs["input"], b"first\nsecond\nthird")
 
-    @unittest.expectedFailure
     def test_signs_a_key_stored_with_surrounding_whitespace(self) -> None:
         """A secret may carry blanks around the key, which the token action trims.
 
@@ -256,7 +255,6 @@ class JwtTest(unittest.TestCase):
             },
         )
 
-    @unittest.expectedFailure
     def test_surrounding_whitespace_never_reaches_openssl(self) -> None:
         """The key is trimmed first, then its escaped newlines restored."""
         signed = subprocess.CompletedProcess([], 0, stdout=b"sig", stderr=b"")

@@ -77,12 +77,13 @@ def sign_rs256(data: bytes, private_key: str) -> bytes:
     """An RS256 signature of ``data`` made by the openssl at ``OPENSSL``.
 
     Nothing openssl prints is reported: a message about the key could
-    quote it. A secret may hold the key on one line, each newline
-    written as a backslash and an n; the token action that mints with
-    the same key accepts that form, so the newlines are restored here
-    too. No PEM holds a backslash, so nothing else changes.
+    quote it. The key is read as the token action that mints with it
+    reads it, so a secret that mints also signs here: surrounding
+    whitespace is trimmed, then each newline a secret wrote as a
+    backslash and an n is restored. No PEM holds a backslash, so
+    nothing else changes.
     """
-    key = private_key.replace("\\n", "\n")
+    key = private_key.strip().replace("\\n", "\n")
     if not Path(OPENSSL).is_file():
         raise AppError(f"{OPENSSL} is missing on the runner")
     try:
