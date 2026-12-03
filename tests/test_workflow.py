@@ -21,12 +21,17 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
+from importlib import import_module
 from pathlib import Path
 from typing import Any, ClassVar, cast
 
 import yaml  # pyright: ignore[reportMissingModuleSource]
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+prepare = import_module("prepare")
 
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
 REUSABLE = WORKFLOWS / "bot.yaml"
@@ -138,6 +143,15 @@ def runnable(step: dict[str, Any]) -> dict[str, Any]:
     """Keep the keys that decide what a step does, dropping its name and id."""
     keys = ("uses", "with", "env", "shell", "working-directory", "run")
     return {key: step.get(key) for key in keys}
+
+
+def selection_admits(credits: str) -> bool:
+    """Whether ``prepare.py`` accepts a credit cap the workflow passed it."""
+    try:
+        prepare.session_tuning("", credits)
+    except ValueError:
+        return False
+    return True
 
 
 class WorkflowCase(unittest.TestCase):
@@ -832,6 +846,19 @@ class CronContracts(WorkflowCase):
                     self.jobs["bot"]["with"][name], f"${{{{ inputs.{name} || '' }}}}"
                 )
 
+    @unittest.expectedFailure
+    def test_scheduled_run_takes_session_tuning_from_variables(self) -> None:
+        """A dispatch value wins; a schedule falls back to a repository variable."""
+        forwarded = self.jobs["bot"]["with"]
+        self.assertEqual(
+            forwarded["reasoning_effort"],
+            "${{ inputs.reasoning_effort || vars.BOT_REASONING_EFFORT || '' }}",
+        )
+        self.assertEqual(
+            forwarded["max_ai_credits"],
+            "${{ inputs.max_ai_credits || vars.BOT_MAX_AI_CREDITS || '' }}",
+        )
+
     def test_caller_forwards_credentials_and_pins_assets(self) -> None:
         """The template-named credentials reach the workflow; assets pin to the run."""
         call = self.jobs["bot"]
@@ -1228,6 +1255,25 @@ class SessionTuningScriptTests(ReusableWorkflowCase):
             with self.subTest(bad_credits=credits):
                 self.assertNotEqual(self.check_inputs("", credits), 0)
 
+    @unittest.expectedFailure
+    def test_credit_cap_has_the_same_bounds_in_the_step_and_the_selection(
+        self,
+    ) -> None:
+        """Check inputs and ``prepare.py`` admit one range, the one prepare states."""
+        low, high = prepare.MIN_AI_CREDITS, prepare.MAX_AI_CREDITS
+        cases = (
+            (str(low - 1), False),
+            (str(low), True),
+            (str(high), True),
+            (str(high + 1), False),
+            ("999999999999", False),
+            ("9" * 40, False),
+        )
+        for credits, admitted in cases:
+            with self.subTest(credits=credits):
+                self.assertEqual(self.check_inputs("", credits) == 0, admitted)
+                self.assertEqual(selection_admits(credits), admitted)
+
     def run_agent(self, effort: str, credits: str) -> list[str]:
         """The arguments the agent step passes to a stub copilot."""
         stub = self.root / "bin"
@@ -1276,6 +1322,29 @@ class SessionTuningScriptTests(ReusableWorkflowCase):
         self.assertIn("--max-ai-credits=40", args)
         self.assertFalse([a for a in args if a.startswith("--reasoning-effort")])
         self.assertNotIn("", args)
+
+
+class TuningDescriptionContracts(unittest.TestCase):
+    """What each form tells an operator about the cap matches the check."""
+
+    @unittest.expectedFailure
+    def test_every_cap_description_states_the_bounds_and_the_fan_out(self) -> None:
+        """The range comes from ``prepare``; a run spends it once per target."""
+        bounds = (str(prepare.MIN_AI_CREDITS), str(prepare.MAX_AI_CREDITS))
+        for path, trigger in (
+            (REUSABLE, "workflow_call"),
+            (CRON, "workflow_dispatch"),
+            (TESTING, "workflow_dispatch"),
+        ):
+            loaded = cast(
+                dict[str | bool, Any], yaml.safe_load(path.read_text(encoding="utf-8"))
+            )
+            inputs = loaded[TRIGGERS][trigger]["inputs"]
+            description = squash(str(inputs["max_ai_credits"]["description"]))
+            with self.subTest(workflow=path.name):
+                for bound in bounds:
+                    self.assertIn(bound, description)
+                self.assertIn("max_targets", description)
 
 
 if __name__ == "__main__":

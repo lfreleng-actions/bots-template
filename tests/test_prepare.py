@@ -149,6 +149,20 @@ class MainTest(unittest.TestCase):
                 prepare.main(self.argv(*extra))
             self.assertEqual(caught.exception.code, 1)
 
+    @unittest.expectedFailure
+    def test_credit_cap_is_bounded(self) -> None:
+        """The CLI refuses less than 30; above 100000 a number is no cap."""
+        low, high = prepare.MIN_AI_CREDITS, prepare.MAX_AI_CREDITS
+        self.assertEqual((low, high), (30, 100_000))
+        for credits in (low, high):
+            with self.subTest(credits=credits):
+                self.assertEqual(
+                    prepare.session_tuning("", str(credits)), (None, credits)
+                )
+        for credits in (str(low - 1), str(high + 1), "999999999999", "9" * 5000):
+            with self.subTest(credits=credits[:12]), self.assertRaises(ValueError):
+                prepare.session_tuning("", credits)
+
     def test_negative_cap_and_missing_ledger_refused(self) -> None:
         """Bad arguments exit 1 before anything is written."""
         for argv in (
