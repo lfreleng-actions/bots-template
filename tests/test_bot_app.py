@@ -237,6 +237,36 @@ class JwtTest(unittest.TestCase):
             bot_app.sign_rs256(b"data", "first\\nsecond\nthird")
         self.assertEqual(run.call_args.kwargs["input"], b"first\nsecond\nthird")
 
+    @unittest.expectedFailure
+    def test_signs_a_key_stored_with_surrounding_whitespace(self) -> None:
+        """A secret may carry blanks around the key, which the token action trims.
+
+        The shape check trims them too, so only the signer would see them.
+        """
+        key = self.issued_key()
+        one_line = key.strip().replace("\n", "\\n")
+        self.assert_signs(
+            key,
+            {
+                "leading spaces": "  " + key,
+                "a leading tab": "\t" + key,
+                "leading blank lines": "\n\n" + key,
+                "trailing blanks": key + " \t\n\n",
+                "padded and escaped": "  " + one_line + "  ",
+            },
+        )
+
+    @unittest.expectedFailure
+    def test_surrounding_whitespace_never_reaches_openssl(self) -> None:
+        """The key is trimmed first, then its escaped newlines restored."""
+        signed = subprocess.CompletedProcess([], 0, stdout=b"sig", stderr=b"")
+        with (
+            patch.object(bot_app, "OPENSSL", sys.executable),
+            patch.object(bot_app.subprocess, "run", return_value=signed) as run,
+        ):
+            bot_app.sign_rs256(b"data", " \t\nfirst\\nsecond \n")
+        self.assertEqual(run.call_args.kwargs["input"], b"first\nsecond")
+
     def test_openssl_is_named_not_looked_up(self) -> None:
         """The binary handed the key is one fixed path, never a PATH lookup."""
         self.assertEqual(bot_app.OPENSSL, "/usr/bin/openssl")
