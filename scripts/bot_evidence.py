@@ -19,18 +19,18 @@ session is read.
 
 ``session_usage`` reads the parsed ``usage.json`` into the session's
 spend and token usage by model. The file comes from the agent job, so
-every figure must be a finite, non-negative number, a count is kept as
-an integer, and a model name must look like a model identifier. A
-field that fails is left out; nothing raises. A result file is a
-claim too, so ``usage_totals`` and ``spend_totals`` check each figure
-again as they sum it.
+every figure passes one check, ``bounded_number``: a number that is
+not a boolean, from 0 to ``MAX_FIGURE``. A count must also be whole,
+and a model name must look like a model identifier. A field that
+fails is left out; nothing raises. A result file is a claim too, so
+the totals check each figure again as they sum it, and a figure no
+result carries totals None, which is not a zero.
 """
 
 from __future__ import annotations
 
 import argparse
 import hashlib
-import math
 import os
 import re
 import stat
@@ -51,12 +51,15 @@ SESSION_FILES: tuple[tuple[str, int, bool], ...] = (
 
 Expectation = tuple[str, str, int]
 
-# usage.json as @github/copilot 1.0.105 writes it. A model name must
+# usage.json as the pinned Copilot CLI writes it. A model name must
 # look like a model identifier, so a forged file cannot list models
 # without bound or put markup in a report.
 MODEL_RE = re.compile(r"^[a-z0-9.-]+$")
 MAX_MODEL_CHARS = 100
 MAX_USAGE_MODELS = 8
+# The largest figure accepted. A float counts every integer up to it,
+# so a figure within it survives JSON and a sum unchanged.
+MAX_FIGURE = 2**53
 USAGE_TOKEN_FIELDS = (
     ("input_tokens", "inputTokens"),
     ("cache_read_tokens", "cacheReadTokens"),
@@ -64,17 +67,9 @@ USAGE_TOKEN_FIELDS = (
     ("output_tokens", "outputTokens"),
     ("reasoning_tokens", "reasoningTokens"),
 )
-# The integer figures of a model's usage record, in table order, with
-# their column headings; premium requests sit after requests.
-USAGE_COUNTS = (
-    ("requests", "Requests"),
-    ("input_tokens", "Input tokens"),
-    ("cache_read_tokens", "Cache read"),
-    ("cache_write_tokens", "Cache write"),
-    ("output_tokens", "Output tokens"),
-    ("reasoning_tokens", "Reasoning tokens"),
-    ("nano_aiu", "Nano AIU"),
-)
+# The integer figures of a model's usage record. How a report lays
+# them out and heads them is the report's concern.
+USAGE_COUNTS = ("requests", *(field for field, _ in USAGE_TOKEN_FIELDS), "nano_aiu")
 
 
 def read_regular(path: Path, limit: int) -> bytes:
@@ -126,24 +121,26 @@ def parse_expectation(text: str, limit: int) -> Expectation:
     return (name, digest, limit)
 
 
-def finite_number(value: object) -> float | None:
-    """A finite, non-negative number that is not a boolean, or None."""
+def bounded_number(value: object) -> float | None:
+    """A number from 0 to MAX_FIGURE that is not a boolean, as a float, or None.
+
+    NaN and the infinities fail the comparison, an integer too large
+    for a float is never converted, and ``abs`` turns -0.0 into 0.0.
+    """
     if isinstance(value, bool) or not isinstance(value, int | float):
         return None
-    try:
-        number = float(value)
-    except OverflowError:
-        return None
-    if not math.isfinite(number) or number < 0:
-        return None
-    return number
+    return abs(float(value)) if 0 <= value <= MAX_FIGURE else None
 
 
 def usage_count(value: object) -> int | None:
-    """A count as an integer, or None when malformed."""
-    if finite_number(value) is None:
-        return None
-    return value if isinstance(value, int) else int(cast("float", value))
+    """A count as an integer, or None when malformed or not a whole number."""
+    number = bounded_number(value)
+    return int(number) if number is not None and number.is_integer() else None
+
+
+def stored_count(value: object) -> int | None:
+    """A result file's count when the reader would have stored it, else None."""
+    return value if type(value) is int and bounded_number(value) is not None else None
 
 
 def usage_model(value: object) -> bool:
@@ -159,7 +156,7 @@ def put_figure(
     record: dict[str, Any], name: str, value: object, *, count: bool = True
 ) -> None:
     """Store one usage figure under ``name`` when it passes the check."""
-    figure = usage_count(value) if count else finite_number(value)
+    figure = usage_count(value) if count else bounded_number(value)
     if figure is not None:
         record[name] = figure
 
@@ -183,7 +180,11 @@ def model_record(name: str, metrics: dict[str, Any]) -> dict[str, Any]:
 
 
 def usage_record(usage: dict[str, Any] | None) -> dict[str, Any] | None:
-    """The session's token usage by model, or None when usage.json holds none."""
+    """The session's token usage by model, or None when usage.json holds none.
+
+    At most eight models are kept, sorted by name; ``models_dropped``
+    counts the rest, so a reader knows the record understates.
+    """
     if usage is None:
         return None
     record: dict[str, Any] = {}
@@ -198,18 +199,20 @@ def usage_record(usage: dict[str, Any] | None) -> dict[str, Any] | None:
     # A model with no accepted figure is left out before the limit, so an
     # empty entry cannot displace one that carries usage.
     records = (model_record(name, object_of(metrics[name])) for name in names)
-    models = [record for record in records if len(record) > 1][:MAX_USAGE_MODELS]
+    models = [record for record in records if len(record) > 1]
     if models:
-        record["models"] = models
+        record["models"] = models[:MAX_USAGE_MODELS]
+    if len(models) > MAX_USAGE_MODELS:
+        record["models_dropped"] = len(models) - MAX_USAGE_MODELS
     return record or None
 
 
 def usage_numbers(usage: dict[str, Any] | None) -> tuple[float | None, int | None]:
-    """Premium request cost and whole agent seconds from usage.json."""
+    """Premium request cost and whole seconds of model API time from usage.json."""
     if usage is None:
         return None, None
-    cost = finite_number(usage.get("totalPremiumRequestCost"))
-    duration = finite_number(usage.get("totalApiDurationMs"))
+    cost = bounded_number(usage.get("totalPremiumRequestCost"))
+    duration = bounded_number(usage.get("totalApiDurationMs"))
     return cost, None if duration is None else int(duration // 1000)
 
 
@@ -218,6 +221,9 @@ def session_usage(parsed: object) -> dict[str, Any]:
 
     ``parsed`` is the decoded file, or None when there is none. Anything
     but a JSON object counts as no file, and no file gives three nulls.
+    ``agent_seconds`` keeps the name the review bot gave it and holds
+    ``totalApiDurationMs``: the time spent in model API calls, which
+    is less than the time the session ran.
     """
     usage = cast("dict[str, Any]", parsed) if isinstance(parsed, dict) else None
     premium_requests, agent_seconds = usage_numbers(usage)
@@ -231,13 +237,13 @@ def session_usage(parsed: object) -> dict[str, Any]:
 def accepted_figures(row: dict[str, Any]) -> dict[str, int | float]:
     """The figures of one result row that pass the check, by field."""
     figures: dict[str, int | float] = {}
-    premium = finite_number(row.get("premium_requests"))
+    premium = bounded_number(row.get("premium_requests"))
     if premium is not None:
         figures["premium_requests"] = premium
-    for field, _ in USAGE_COUNTS:
-        value = row.get(field)
-        if type(value) is int and finite_number(value) is not None:
-            figures[field] = value
+    for field in USAGE_COUNTS:
+        count = stored_count(row.get(field))
+        if count is not None:
+            figures[field] = count
     return figures
 
 
@@ -265,7 +271,7 @@ def usage_totals(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Token usage by model: sessions that used it and the sum of each figure.
 
     An absent or malformed figure adds nothing, and nor does one that
-    would carry a total past a finite number.
+    would carry a total past ``MAX_FIGURE``.
     """
     totals: dict[str, dict[str, Any]] = {}
     for result in results:
@@ -276,35 +282,62 @@ def usage_totals(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
                     "model": name,
                     "sessions": 0,
                     "premium_requests": 0.0,
-                    **{field: 0 for field, _ in USAGE_COUNTS},
+                    **dict.fromkeys(USAGE_COUNTS, 0),
                 },
             )
             total["sessions"] += 1
             for field, value in figures.items():
                 candidate = total[field] + value
-                if finite_number(candidate) is not None:
+                if bounded_number(candidate) is not None:
                     total[field] = candidate
     for total in totals.values():
         total["premium_requests"] = round(total["premium_requests"], 2)
     return [totals[name] for name in sorted(totals)]
 
 
-def spend_totals(results: list[dict[str, Any]]) -> tuple[float, int]:
-    """Total premium requests and agent seconds, ignoring absent or odd values."""
-    requests = 0.0
-    seconds = 0
+def spend_totals(results: list[dict[str, Any]]) -> tuple[float | None, int | None]:
+    """Total premium requests and API seconds across results.
+
+    An absent or malformed value adds nothing, and nor does one that
+    would carry a total past ``MAX_FIGURE``. A figure no result
+    carries totals None: it was not recorded, which is not a zero.
+    """
+    requests, seconds = 0.0, 0
+    priced = timed = False
     for result in results:
-        premium = finite_number(result.get("premium_requests"))
-        if premium is not None and math.isfinite(requests + premium):
-            requests += premium
-        agent = result.get("agent_seconds")
-        if (
-            type(agent) is int
-            and finite_number(agent) is not None
-            and finite_number(seconds + agent) is not None
-        ):
-            seconds += agent
-    return round(requests, 2), seconds
+        premium = bounded_number(result.get("premium_requests"))
+        if premium is not None:
+            priced = True
+            if bounded_number(requests + premium) is not None:
+                requests += premium
+        agent = stored_count(result.get("agent_seconds"))
+        if agent is not None:
+            timed = True
+            if stored_count(seconds + agent) is not None:
+                seconds += agent
+    return (round(requests, 2) if priced else None, seconds if timed else None)
+
+
+def recorded_usage(result: dict[str, Any]) -> bool:
+    """Whether a result carries any usage figure that passes the check."""
+    usage = object_of(result.get("usage"))
+    counts = ("nano_aiu", "last_call_input_tokens")
+    return (
+        bounded_number(result.get("premium_requests")) is not None
+        or stored_count(result.get("agent_seconds")) is not None
+        or any(stored_count(usage.get(field)) is not None for field in counts)
+        or bool(model_rows(result))
+    )
+
+
+def dropped_models(results: list[dict[str, Any]]) -> int:
+    """How many models the results' usage records left out, in all."""
+    total = 0
+    for result in results:
+        dropped = stored_count(object_of(result.get("usage")).get("models_dropped"))
+        if dropped is not None and stored_count(total + dropped) is not None:
+            total += dropped
+    return total
 
 
 def main(argv: list[str] | None = None) -> None:

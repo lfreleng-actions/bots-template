@@ -183,13 +183,20 @@ a tier, a label set, a pull request URL. The ledger entries stay as
 `ledger.py` defines them; a bot that wants to remember more extends
 `check_entry` in the shared module and proposes it to the template.
 
-Keep `describe_spend` and the `premium_requests`, `agent_seconds`
-and `usage` totals in `report.json`. They sum what `apply` carried
-into each result through `bot_evidence.usage_totals` and
-`spend_totals`, which check every figure again, so every bot reports
-spend and token usage by model in the same shape. A bot whose
-results hold usage under other names maps them to these fields
-rather than summing them its own way.
+Keep `describe_spend` and the spend fields of `report.json`:
+`sessions_with_usage`, `premium_requests`, `agent_seconds`,
+`usage_by_model` and `models_dropped`, with the `model`,
+`reasoning_effort` and `max_ai_credits` the run requested. They sum
+what `apply` carried into each result through `bot_evidence`, which
+checks every figure again, so every bot reports spend and token
+usage by model in the same shape. Keep what the section admits: the
+count of sessions that recorded usage, that a figure nobody recorded
+is not a zero, that the seconds are time in model API calls, and the
+number of models the records left out. `USAGE_COLUMNS` in
+`report.py` lists the table's columns and headings; the shared
+module holds field names alone. A bot whose results hold usage under
+other names maps them to these fields rather than summing them its
+own way.
 
 ## Adding an input
 

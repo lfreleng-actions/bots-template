@@ -281,7 +281,9 @@ the session's spend and token usage by model. `apply` reads it
 through `bot_evidence.session_usage` into `check.json` and
 `result.json`, and the report sums it by model, so the organisation
 can compare what each model consumes after the session artifact
-expires.
+expires. Beside those totals the report names the model, the
+reasoning effort and the AI credit cap the run requested (section
+15.7).
 
 ## 6. The Copilot CLI harness
 
@@ -426,27 +428,46 @@ file they open.
 A bot that needs more from its sessions extends `SESSION_FILES`;
 the trusted jobs read nothing else from a session.
 
-`session_usage` takes the parsed `usage.json`, in the shape
-`@github/copilot` 1.0.105 writes, and returns three fields:
-`premium_requests` from `totalPremiumRequestCost`, `agent_seconds`
-from `totalApiDurationMs` in whole seconds, rounded down, and
-`usage`: the session's `nano_aiu` and `last_call_input_tokens`, and
-for each model its `requests`, `premium_requests`, `input_tokens`
-(cache reads and writes included), `cache_read_tokens`,
-`cache_write_tokens`, `output_tokens`, `reasoning_tokens` and
-`nano_aiu`. The file comes from the agent job, so each figure must
-be a finite, non-negative number and not a boolean, and the reader
-stores a count as an integer. It keeps a model whose name matches
+`session_usage` takes the parsed `usage.json`, as the pinned Copilot
+CLI writes it, and returns three fields: `premium_requests` from
+`totalPremiumRequestCost`, `agent_seconds` from `totalApiDurationMs`
+in whole seconds, rounded down, and `usage`: the session's
+`nano_aiu` and `last_call_input_tokens`, and for each model its
+`requests`, `premium_requests`, `input_tokens` (cache reads and
+writes included), `cache_read_tokens`, `cache_write_tokens`,
+`output_tokens`, `reasoning_tokens` and `nano_aiu`. `agent_seconds`
+keeps the name the review bot gave it. It measures the time spent in
+model API calls, not how long the session ran: a ten-minute session
+can report under a minute, and the report labels it API seconds.
+
+The file comes from the agent job, so every figure passes one check,
+`bounded_number`: a number that is not a boolean, from 0 to
+`MAX_FIGURE`, which is 2**53, the range in which a float counts
+every integer. A count must be whole as well: the reader stores it
+as an integer and leaves out one with a fraction, where rounding
+would invent a figure. It keeps a model whose name matches
 `^[a-z0-9.-]+$` within 100 characters and that carries at least one
-figure: at most eight, sorted by name. It leaves out a field that
-fails, and nothing raises. With no file, or one that is not a JSON
-object, all three fields are null; `usage` is null too when the file
-holds none of its figures. `usage_totals` and `spend_totals` sum
-result files by model and for the run, checking each figure again,
-since a result file is a claim too, and never carrying a total past
-a finite number. One reader in the shared module keeps the record
-the same in every bot, and gives one place to change when the CLI
-changes the file.
+figure: at most eight, sorted by name. When a session used more,
+`models_dropped` counts the rest, so a reader knows the record
+understates. It leaves out a field that fails, and nothing raises.
+With no file, or one that is not a JSON object, all three fields are
+null; `usage` is null too when the file holds none of its figures.
+
+`usage_totals` and `spend_totals` sum result files by model and for
+the run, checking each figure again, since a result file is a claim
+too, and never carrying a total past the bound. `spend_totals` gives
+none for a figure no result carries, because a figure nobody
+recorded is not a zero. `recorded_usage` says whether a result
+carries any accepted figure, and `dropped_models` sums the models
+the records left out. The module holds field names and figures and
+no presentation: `USAGE_COUNTS` names a model's integer figures, and
+a report lists its own columns and headings.
+
+One reader in the shared module keeps the record the same in every
+bot, and gives one place to change when the CLI changes the file. A
+test reads a captured `usage.json` through it (`tests/fixtures`).
+That proves the reader against one real file; a key a later CLI
+renames shows when someone captures the file again, and not before.
 
 ### 7.3 `artifact_fetch.py`
 
@@ -982,7 +1003,9 @@ block or the field is not a list.
 `bot_evidence.session_usage` reads from the accepted `usage.json`
 (section 7.2). They are null when the session has no usage file,
 when the file is unreadable or not a JSON object, and when the fetch
-reported a failure; usage never stops the check.
+reported a failure; usage never stops the check. `agent_seconds` is
+time spent in model API calls, and `usage` carries `models_dropped`,
+a count, when the session used more than eight models.
 
 ### 15.6 `result.json` (apply, per target; trusted)
 
@@ -1013,10 +1036,11 @@ live write returned a URL, `needs-human` when it did not or the check
 refused, and `failed` when the fetch failed or, through the
 workflow's fallback step, when apply did not complete. `apply`
 carries `findings`, `injection_attempts` and the three usage fields
-on from `check.json`. The
-fallback writes the identity, verdict, reasons and run fields with
-`repo_name` added, so every selected target reaches the report; a
-reader treats a field the fallback leaves out as absent.
+on from `check.json`. The fallback writes the identity, verdict,
+reasons and run fields with `repo_name` added, so every selected
+target reaches the report; a reader treats a field the fallback
+leaves out as absent, and for usage absent means not recorded, never
+zero.
 
 ### 15.7 `report.json` and `report.md` (report; trusted)
 
@@ -1025,21 +1049,26 @@ reader treats a field the fallback leaves out as absent.
   "schema": 1,
   "run_id": 123456789,
   "dry_run": true,
+  "model": "claude-opus-5.5",
+  "reasoning_effort": null,
+  "max_ai_credits": null,
   "targets": [
     {"key": "repo-157", "repository": "lfreleng-actions/repo",
      "number": 157, "head_sha": "<40 hex>", "verdict": "would-do",
      "reasons": [], "write_url": null}
   ],
   "recorded": 1,
-  "premium_requests": 2.0,
-  "agent_seconds": 62,
-  "usage": [
-    {"model": "gpt-6-astra", "sessions": 2, "requests": 14,
-     "premium_requests": 2.0, "input_tokens": 245628,
-     "cache_read_tokens": 183648, "cache_write_tokens": 61938,
-     "output_tokens": 1610, "reasoning_tokens": 160,
-     "nano_aiu": 103879300000}
-  ]
+  "sessions_with_usage": 1,
+  "premium_requests": 1.0,
+  "agent_seconds": 31,
+  "usage_by_model": [
+    {"model": "gpt-6-astra", "sessions": 1, "requests": 7,
+     "premium_requests": 1.0, "input_tokens": 122814,
+     "cache_read_tokens": 91824, "cache_write_tokens": 30969,
+     "output_tokens": 805, "reasoning_tokens": 80,
+     "nano_aiu": 51939650000}
+  ],
+  "models_dropped": 0
 }
 ```
 
@@ -1049,16 +1078,39 @@ and reasons; a bot's `row_for` and `describe` add the columns its
 results carry. `recorded` counts the entries this run added to the
 ledger.
 
+`model`, `reasoning_effort` and `max_ai_credits` are what the run
+requested, read from `selection.json`: the model, the CLI's
+reasoning effort level and the AI credit cap on a session. The
+report takes a string for the first two and an integer that is not a
+boolean for the cap, and writes null for anything else. A selection
+without the last two keys reads as the default effort and no cap.
+
+`sessions_with_usage` counts the results that carry any accepted
+usage figure, out of one session for each selected target.
 `premium_requests` and `agent_seconds` total the selected targets'
-results; `usage` sums their usage records by model, with the number
-of sessions that used each model, sorted by name. Both come from
-`bot_evidence.spend_totals` and `usage_totals`, which check each
-figure again as they sum it: a result file is a claim, so a figure
-that is absent or malformed, a model name outside the pattern, a
-model past the eighth in one result, or a figure that would carry a
-total past a finite number adds nothing. A figure a model never
-reported totals 0. `report.md` renders the totals and a table of
-usage by model under a Spend heading, or says it holds no usage.
+results, and each is null when no result carries it: a run that lost
+its usage files did not run for free. `agent_seconds` is time spent
+in model API calls (section 7.2). `usage_by_model` sums the results'
+usage records by model, with the number of sessions that used each
+model, sorted by name; the name differs from a result's `usage`
+because that one is an object, one session's record, and this a
+list of totals. `models_dropped` sums the models the sessions'
+records left out past the eighth; above zero, the totals understate.
+
+The figures come from `bot_evidence`, which checks each again as it
+sums: a result file is a claim, so a figure that is absent or
+malformed, a model name outside the pattern, a model past the eighth
+in one result, or a figure that would carry a total past 2**53 adds
+nothing. A figure a model never reported totals 0.
+
+`report.md` renders these under a Spend heading. One line names the
+model, the reasoning effort (`default` when null) and the credit cap
+(`none` when null). The next reads `Usage recorded for n of m
+session(s).` Then come the totals, the seconds labelled API seconds,
+and a table of usage by model whose columns `report.py` lists
+itself. When no session recorded usage the section says so and
+prints no figure, and when the records left models out it gives
+their number.
 
 ## 16. What the template leaves to each bot
 
@@ -1081,7 +1133,8 @@ usage by model under a Spend heading, or says it holds no usage.
 - **The write.** `perform_write` and the permission the write mint
   grants. One write per target; the template makes none.
 - **The report columns**, the recorded verdicts, and any extra
-  session file a bot needs its agent to hand over.
+  session file a bot needs its agent to hand over. The Spend section
+  and its totals stay, summed by the shared module.
 - **Operational judgement**: the schedule, the rollout from dry-run
   to live, and how a wrong write is undone on that bot's targets.
 

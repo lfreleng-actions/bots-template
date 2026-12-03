@@ -134,43 +134,6 @@ class ReportTest(unittest.TestCase):
         gathered = report.gather_results(self.root / "results")
         self.assertEqual(gathered["a"]["verdict"], "would-do")
 
-    def test_spend_and_usage_reach_the_report(self) -> None:
-        """Each result's usage is summed by model; a fallback adds nothing."""
-        self.write_selection(target("a", 1), target("b", 2), target("c", 3))
-        model = {"model": "gpt-6-astra", "requests": 7, "premium_requests": 1.0}
-        spent = {"premium_requests": 1.0, "agent_seconds": 31}
-        usage = {"usage": {"models": [model]}}
-        self.write_result("a-1", {**result("a", 1, "would-do"), **spent, **usage})
-        self.write_result("b-1", {**result("b", 2, "needs-human"), **spent, **usage})
-        self.write_result("c-1", result("c", 3, "failed"))
-        built = self.run_main()
-        self.assertEqual(built["premium_requests"], 2.0)
-        self.assertEqual(built["agent_seconds"], 62)
-        self.assertEqual(len(built["usage"]), 1)
-        total = built["usage"][0]
-        self.assertEqual(
-            (total["model"], total["sessions"], total["requests"]),
-            ("gpt-6-astra", 2, 14),
-        )
-        self.assertEqual(total["premium_requests"], 2.0)
-        text = (self.root / "out" / "report.md").read_text()
-        self.assertIn("Premium requests: 2.0; agent seconds: 62.", text)
-        self.assertIn("| Model | Sessions | Requests | Premium requests |", text)
-        self.assertIn("| gpt-6-astra | 2 | 14 | 2.0 | 0 |", text)
-
-    def test_no_usage_renders_no_table(self) -> None:
-        """Without a usage record the report says so, and nothing breaks."""
-        self.write_selection(target("a", 1))
-        self.write_result("a-1", result("a", 1, "would-do"))
-        built = self.run_main()
-        self.assertEqual(
-            (built["premium_requests"], built["agent_seconds"], built["usage"]),
-            (0.0, 0, []),
-        )
-        text = (self.root / "out" / "report.md").read_text()
-        self.assertIn("Token usage: none recorded.", text)
-        self.assertNotIn("| Model |", text)
-
     def spent_run(self, **usage: Any) -> tuple[dict[str, Any], str]:
         """Three targets, two with spend and the given usage record; the built files."""
         self.write_selection(target("a", 1), target("b", 2), target("c", 3))
@@ -180,7 +143,21 @@ class ReportTest(unittest.TestCase):
         self.write_result("c-1", result("c", 3, "failed"))
         return self.run_main(), (self.root / "out" / "report.md").read_text()
 
-    @unittest.expectedFailure
+    def test_spend_and_usage_reach_the_report(self) -> None:
+        """Each result's usage is summed by model; a fallback adds nothing."""
+        model = {"model": "gpt-6-astra", "requests": 7, "premium_requests": 1.0}
+        built, text = self.spent_run(models=[model])
+        self.assertEqual(built["premium_requests"], 2.0)
+        self.assertEqual(built["agent_seconds"], 62)
+        [total] = built["usage_by_model"]
+        self.assertEqual(
+            (total["model"], total["sessions"], total["requests"]),
+            ("gpt-6-astra", 2, 14),
+        )
+        self.assertEqual(total["premium_requests"], 2.0)
+        self.assertIn("| Model | Sessions | Requests | Premium requests |", text)
+        self.assertIn("| gpt-6-astra | 2 | 14 | 2.0 | 0 |", text)
+
     def test_spend_counts_its_sessions_and_names_api_seconds(self) -> None:
         """The totals say how many sessions they cover and what the seconds are."""
         model = {"model": "gpt-6-astra", "requests": 7, "premium_requests": 1.0}
@@ -194,7 +171,6 @@ class ReportTest(unittest.TestCase):
         self.assertNotIn("agent seconds", text)
         self.assertNotIn("Models left out", text)
 
-    @unittest.expectedFailure
     def test_unrecorded_spend_is_not_zero(self) -> None:
         """A run that lost its usage says so and prints no figure."""
         self.write_selection(target("a", 1), target("b", 2))
@@ -209,8 +185,8 @@ class ReportTest(unittest.TestCase):
         self.assertIn("Spend not recorded.", text)
         self.assertNotIn("Premium requests", text)
         self.assertNotIn("API seconds", text)
+        self.assertNotIn("| Model |", text)
 
-    @unittest.expectedFailure
     def test_a_figure_no_session_recorded_is_named(self) -> None:
         """Recorded requests beside unrecorded seconds print one figure, not a zero."""
         self.write_selection(target("a", 1))
@@ -222,8 +198,8 @@ class ReportTest(unittest.TestCase):
         text = (self.root / "out" / "report.md").read_text()
         self.assertIn("Premium requests: 1.0; API seconds: not recorded.", text)
         self.assertIn("Token usage: none recorded.", text)
+        self.assertNotIn("| Model |", text)
 
-    @unittest.expectedFailure
     def test_dropped_models_are_reported(self) -> None:
         """Models a session left out are summed and the report says so."""
         model = {"model": "gpt-6-astra", "requests": 7}
@@ -231,7 +207,6 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(built["models_dropped"], 6)
         self.assertIn("Models left out of the totals: 6", text)
 
-    @unittest.expectedFailure
     def test_the_report_names_the_settings_the_run_requested(self) -> None:
         """Model, reasoning effort and credit cap come from the selection."""
         named = {"model": "claude-opus-5.5", "reasoning_effort": "high"}
@@ -272,7 +247,6 @@ class ReportTest(unittest.TestCase):
                 text = (self.root / "out" / "report.md").read_text()
                 self.assertIn(f"### Spend\n\n{line}\n", text)
 
-    @unittest.expectedFailure
     def test_every_count_has_a_column(self) -> None:
         """The report lists its own columns, one for each count the totals hold."""
         columns = [field for field, _ in report.USAGE_COLUMNS]
