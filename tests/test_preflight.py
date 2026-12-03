@@ -40,6 +40,11 @@ def write_config(directory: Path, **overrides: Any) -> Path:
     return path
 
 
+def app_record(**grants: Any) -> dict[str, Any]:
+    """The record of the App ``write_config`` names, holding ``grants``."""
+    return {"slug": "lf-releng-code-review-bot", "permissions": grants}
+
+
 class ConfigTest(unittest.TestCase):
     """``check_config`` admits one lower-case slug and nothing unexpected."""
 
@@ -338,13 +343,13 @@ class CliTest(unittest.TestCase):
         self.assertNotIn("ghp_wrong", err.getvalue())
 
     def run_app_permissions(
-        self, env: dict[str, str], grants: Any, **config: Any
+        self, env: dict[str, str], record: Any, **config: Any
     ) -> tuple[int | str | None, str, list[tuple[str, str]]]:
         """Run app-permissions with the App record stubbed.
 
         Return the exit code, everything printed, and the credentials
-        each read of the record was given. ``grants`` is the record's
-        permissions, or an exception the read raises.
+        each read of the record was given. ``record`` is what the read
+        returns, or an exception it raises.
         """
         out = io.StringIO()
         calls: list[tuple[str, str]] = []
@@ -352,15 +357,15 @@ class CliTest(unittest.TestCase):
 
         def read(client_id: str, private_key: str) -> Any:
             calls.append((client_id, private_key))
-            if isinstance(grants, Exception):
-                raise grants
-            return grants
+            if isinstance(record, Exception):
+                raise record
+            return record
 
         with tempfile.TemporaryDirectory() as holder:
             path = write_config(Path(holder), **config)
             with (
                 patch.dict(preflight.os.environ, env, clear=True),
-                patch.object(preflight.bot_app, "app_permissions", side_effect=read),
+                patch.object(preflight.bot_app, "app_record", side_effect=read),
                 redirect_stdout(out),
                 redirect_stderr(out),
             ):
@@ -374,7 +379,9 @@ class CliTest(unittest.TestCase):
         """Exit one naming the grant; the key is read, never printed."""
         env = {"BOT_APP_CLIENT_ID": CLIENT_ID, "BOT_APP_PRIVATE_KEY": PEM}
         code, output, calls = self.run_app_permissions(
-            env, {"administration": "read"}, forbidden_permissions=["administration"]
+            env,
+            app_record(administration="read"),
+            forbidden_permissions=["administration"],
         )
         self.assertEqual(code, 1)
         self.assertIn("::error::preflight:", output)
@@ -387,11 +394,26 @@ class CliTest(unittest.TestCase):
         """An App without the grant passes and says what it checked."""
         env = {"BOT_APP_CLIENT_ID": CLIENT_ID, "BOT_APP_PRIVATE_KEY": PEM}
         code, output, calls = self.run_app_permissions(
-            env, {"contents": "write"}, forbidden_permissions=["administration"]
+            env, app_record(contents="write"), forbidden_permissions=["administration"]
         )
         self.assertEqual(code, 0)
         self.assertIn("preflight: ok", output)
         self.assertEqual(len(calls), 1)
+
+    def test_app_permissions_command_fails_closed_without_permissions(self) -> None:
+        """A record whose permissions are absent or no object fails the run."""
+        env = {"BOT_APP_CLIENT_ID": CLIENT_ID, "BOT_APP_PRIVATE_KEY": PEM}
+        records: tuple[dict[str, Any], ...] = (
+            {"slug": "x"},
+            {"slug": "x", "permissions": []},
+        )
+        for record in records:
+            with self.subTest(record=record):
+                code, output, _ = self.run_app_permissions(
+                    env, record, forbidden_permissions=["administration"]
+                )
+                self.assertEqual(code, 1)
+                self.assertIn("carries no permissions", output)
 
     def test_app_permissions_command_fails_closed_on_a_failed_read(self) -> None:
         """A record that cannot be read fails the run, naming no secret."""
@@ -414,7 +436,7 @@ class CliTest(unittest.TestCase):
         ):
             with self.subTest(env=sorted(env)):
                 code, output, calls = self.run_app_permissions(
-                    env, {}, forbidden_permissions=["administration"]
+                    env, app_record(), forbidden_permissions=["administration"]
                 )
                 self.assertEqual(code, 1)
                 self.assertIn("::error::preflight:", output)
@@ -424,7 +446,9 @@ class CliTest(unittest.TestCase):
         self,
     ) -> None:
         """A bot that forbids nothing makes no request and needs no key."""
-        code, output, calls = self.run_app_permissions({}, {"administration": "write"})
+        code, output, calls = self.run_app_permissions(
+            {}, app_record(administration="write")
+        )
         self.assertEqual(code, 0)
         self.assertIn("preflight: ok", output)
         self.assertEqual(calls, [])

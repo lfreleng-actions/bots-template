@@ -232,10 +232,13 @@ def run_app_permissions(config_path: Path) -> None:
         raise Drift("app-permissions: needs the App's client id and private key")
     check_credentials(client_id, private_key, "")
     try:
-        grants = bot_app.app_permissions(client_id, private_key)
+        record = bot_app.app_record(client_id, private_key)
     except bot_app.AppError as exc:
         raise Drift(f"app-permissions: {exc}") from None
-    check_app_permissions(forbidden, grants)
+    grants = record.get("permissions")
+    if not isinstance(grants, dict):
+        raise Drift("app-permissions: the App record carries no permissions")
+    check_app_permissions(forbidden, cast("dict[str, Any]", grants))
 
 
 def check_identity(expected_slug: str, minted_slug: str) -> None:

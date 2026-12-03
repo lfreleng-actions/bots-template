@@ -485,8 +485,8 @@ nothing else; no value a check read is ever echoed. The workflow
 calls them under the template's credential names, which the
 contract tests pin.
 
-`app-permissions` reads the App's own grants through `bot_app.py`
-(§7.6). A failed read, or a reply without `permissions`, fails the
+`app-permissions` reads the App's own record through `bot_app.py`
+(§7.6). A failed read, or a record without `permissions`, fails the
 run. A configuration that forbids nothing makes no request.
 
 ### 7.5 `ledger.py`
@@ -502,16 +502,32 @@ is the one constant a bot edits.
 ### 7.6 `bot_app.py`
 
 Authentication as the App itself rather than as one installation,
-which the App's own record (`GET /app`) requires. `app_permissions`
-takes the client id and the private key and returns the permissions
-the App holds on every installation. It signs a JWT with RS256
-through `openssl`, feeding the key on standard input so the key never
-reaches a file or a command line. The module backdates the JWT by
-60 seconds for clock drift, and the JWT lapses a minute after the
-module makes it. The request goes through the standard library
-rather than `gh`, which would need the JWT as a command-line
-argument to send it under the `Bearer` scheme. Every failure raises
-`AppError`, whose message names neither the key, the JWT nor
+which the App's own record (`GET /app`) requires. `app_record` takes
+the client id and the private key and returns that record: a bounded
+JSON object carrying the App's `slug` and the permissions it holds on
+every installation. The caller checks the fields it reads.
+
+The module signs a JWT with RS256 through `/usr/bin/openssl`, a
+fixed path and never a `PATH` lookup, since that binary receives the
+key. The key goes in on standard input, and never reaches a file or
+a command line. The module backdates the JWT by 60 seconds for clock
+drift, and the JWT lapses a minute after the module makes it.
+
+The request goes through the standard library rather than `gh`,
+which would need the JWT as a command-line argument to send it under
+the `Bearer` scheme. The module refuses every redirect, because
+`urllib` would re-send the `Authorization` header to wherever a 3xx
+pointed: a 3xx fails the read instead. It closes a refused response
+before reporting it.
+
+The module tries a transient failure once more after
+`RETRY_DELAY_SECONDS`: a status in `bot_github.TRANSIENT`, a timeout
+or a connection that gave no usable reply. It signs a JWT for that
+attempt, since the JWT and the request's timeout both last a minute
+and a retry after a timeout could not reuse the first one. It never
+retries a redirect, a 4xx or a reply that cannot be a record. Every
+failure raises `AppError`, an `openssl` that hangs or cannot start
+included, and its message names neither the key, the JWT nor
 anything `openssl` printed.
 
 ## 8. The ledger
