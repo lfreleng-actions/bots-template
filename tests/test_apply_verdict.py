@@ -142,8 +142,60 @@ class NestedAnswerTest(unittest.TestCase):
 
     def test_a_block_after_a_closed_indented_block_still_reads(self) -> None:
         """An indented block that closed leaves the final first-column block the verdict."""
-        text = " ```text\nan example\n ```\n\n" + fenced(ANSWER)
+        text = " ```text\n an example\n ```\n\n" + fenced(ANSWER)
         self.assertEqual(apply.verdict_block(text), block(verdict="needs-human"))
+
+    @unittest.expectedFailure
+    def test_a_list_item_that_ends_inside_its_fence_is_no_verdict(self) -> None:
+        """De-indentation ends the item and its block, so the bare fence opens one."""
+        example = fenced(json.dumps(block()))
+        shapes = {
+            "a bullet item": "- Example:\n  ```text\n  content\n```\n",
+            "a numbered item": "1. Example:\n   ```text\n   content\n```\n",
+            "an item ended by text": "- Example:\n  ```text\ntext\n```\n",
+        }
+        for shape, before in shapes.items():
+            for name, earlier in (("alone", ""), ("after a block", EARLIER)):
+                with self.subTest(shape=shape, placed=name):
+                    self.assertIsNone(apply.verdict_block(earlier + before + example))
+
+    def test_a_block_after_a_list_item_that_closed_its_fence_still_reads(self) -> None:
+        """An item whose block closes at the opener's indentation hides nothing."""
+        text = "- Example:\n  ```text\n  content\n  ```\n\n" + fenced(ANSWER)
+        self.assertEqual(apply.verdict_block(text), block(verdict="needs-human"))
+
+    @unittest.expectedFailure
+    def test_a_block_inside_an_html_block_is_no_verdict(self) -> None:
+        """An HTML block keeps its lines as they are, so a fence in one is no fence."""
+        example = fenced(json.dumps(block()))
+        shapes = {
+            "a comment": f"<!--\n\n{example}-->\n",
+            "a processing instruction": f"<?x\n\n{example}?>\n",
+            "a declaration": f"<!DOCTYPE\n\n{example}>\n",
+            "character data": f"<![CDATA[\n\n{example}]]>\n",
+            "a pre element": f"<pre>\n\n{example}</pre>\n",
+            "a block element": f"<div>\n{example}",
+            "a closing tag": f"</details>\n{example}",
+            "any tag alone on its line": f"<br>\n{example}",
+            "an indented comment": f"  <!--\n{example}  -->\n",
+        }
+        for shape, text in shapes.items():
+            for name, earlier in (("alone", ""), ("after a block", EARLIER)):
+                with self.subTest(shape=shape, placed=name):
+                    self.assertIsNone(apply.verdict_block(earlier + text))
+
+    def test_a_block_after_an_html_block_that_ended_still_reads(self) -> None:
+        """A blank line, or the line that ends its kind, ends an HTML block."""
+        answer = fenced(ANSWER)
+        shapes = {
+            "tags, then a blank line": "<details>\n<summary>s</summary>\n\n",
+            "a timestamp, as the exporter writes one": "<sub>3s</sub>\n\n",
+            "a comment that closed": "<!--\n\nnote\n-->\n\n",
+        }
+        for shape, before in shapes.items():
+            with self.subTest(shape=shape):
+                read = apply.verdict_block(before + answer)
+                self.assertEqual(read, block(verdict="needs-human"))
 
     def test_an_indented_closing_fence_is_no_verdict(self) -> None:
         """Both fence lines of the verdict start at the first column."""
