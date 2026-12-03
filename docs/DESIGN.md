@@ -564,7 +564,10 @@ every installation. The caller checks the fields it reads.
 The module signs a JWT with RS256 through `/usr/bin/openssl`, a
 fixed path and never a `PATH` lookup, since that binary receives the
 key. The key goes in on standard input, and never reaches a file or
-a command line. The module backdates the JWT by 60 seconds for clock
+a command line. A key stored on one line, with each newline written
+as `\n`, has its newlines restored first: the token action accepts
+that form, so the gate must not refuse a key the mint would take.
+The module backdates the JWT by 60 seconds for clock
 drift, and the JWT lapses a minute after the module makes it.
 
 The request goes through the standard library rather than `gh`,

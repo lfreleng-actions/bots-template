@@ -77,8 +77,12 @@ def sign_rs256(data: bytes, private_key: str) -> bytes:
     """An RS256 signature of ``data`` made by the openssl at ``OPENSSL``.
 
     Nothing openssl prints is reported: a message about the key could
-    quote it.
+    quote it. A secret may hold the key on one line, each newline
+    written as a backslash and an n; the token action that mints with
+    the same key accepts that form, so the newlines are restored here
+    too. No PEM holds a backslash, so nothing else changes.
     """
+    key = private_key.replace("\\n", "\n")
     if not Path(OPENSSL).is_file():
         raise AppError(f"{OPENSSL} is missing on the runner")
     try:
@@ -87,7 +91,7 @@ def sign_rs256(data: bytes, private_key: str) -> bytes:
             signing_input.write_bytes(data)
             proc = subprocess.run(
                 [OPENSSL, "dgst", "-sha256", "-sign", "/dev/stdin", str(signing_input)],
-                input=private_key.encode("utf-8"),
+                input=key.encode("utf-8"),
                 capture_output=True,
                 check=False,
                 timeout=OPENSSL_TIMEOUT,

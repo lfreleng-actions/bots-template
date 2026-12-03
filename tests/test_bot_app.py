@@ -218,7 +218,6 @@ class JwtTest(unittest.TestCase):
             },
         )
 
-    @unittest.expectedFailure
     def test_signs_a_key_stored_with_escaped_newlines(self) -> None:
         """A secret may hold the key on one line, its newlines written as ``\\n``.
 
@@ -228,7 +227,6 @@ class JwtTest(unittest.TestCase):
         key = self.issued_key()
         self.assert_signs(key, {"escaped newlines": key.strip().replace("\n", "\\n")})
 
-    @unittest.expectedFailure
     def test_escaped_newlines_reach_openssl_as_newlines(self) -> None:
         """The key openssl reads has real line breaks, whatever the secret held."""
         signed = subprocess.CompletedProcess([], 0, stdout=b"sig", stderr=b"")
