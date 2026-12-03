@@ -103,35 +103,52 @@ class VerdictBlockTest(unittest.TestCase):
         self.assertIsNone(apply.verdict_block(decoy))
 
     def test_unclosed_openers_take_linear_time(self) -> None:
-        """Many unclosed openers, or one long opener, are read within a second.
+        """Four times the text takes about four times as long to read.
 
-        The last text holds a megabyte-long opener and 200,000 fences
-        inside its block; comparing each against a fresh copy of the
-        opener would take far longer than the timeout.
+        Each adversarial shape is read at one size and at four times
+        that size, best of three each. Linear reading takes about four
+        times as long and quadratic about sixteen, so the larger read
+        may take at most eight times the smaller. A ratio holds on a
+        busy runner where a wall-clock limit does not. The last shape
+        is one long opener with many fences inside its block, which
+        comparing each against a fresh copy of the opener would make
+        quadratic. The timeout only keeps such a regression from
+        holding the suite.
         """
         script = (
             "import sys, time\n"
             f"sys.path.insert(0, {str(SCRIPTS)!r})\n"
             "import apply\n"
-            "long_opener = '`' * 1_000_000 + 'json\\n' + '```x\\n' * 200_000\n"
-            "for text in ('x```json\\n' * 100_000, '```json\\n' * 100_000,"
-            " long_opener):\n"
-            "    start = time.perf_counter()\n"
-            "    assert apply.verdict_block(text) is None\n"
-            "    print(time.perf_counter() - start)\n"
+            "def best(text):\n"
+            "    times = []\n"
+            "    for _ in range(3):\n"
+            "        start = time.perf_counter()\n"
+            "        assert apply.verdict_block(text) is None\n"
+            "        times.append(time.perf_counter() - start)\n"
+            "    return min(times)\n"
+            "shapes = (\n"
+            "    lambda n: 'x```json\\n' * (5 * n),\n"
+            "    lambda n: '```json\\n' * (2 * n),\n"
+            "    lambda n: '`' * (10 * n) + 'json\\n' + '```x\\n' * (2 * n),\n"
+            ")\n"
+            "for shape in shapes:\n"
+            "    print(best(shape(100_000)), best(shape(400_000)))\n"
         )
         try:
             ran = subprocess.run(
                 [sys.executable, "-B", "-c", script],
                 capture_output=True,
                 text=True,
-                timeout=5,
+                timeout=120,
                 check=True,
             )
         except subprocess.TimeoutExpired:
-            self.fail("verdict_block ran past five seconds")
-        for elapsed in ran.stdout.split():
-            self.assertLess(float(elapsed), 1.0)
+            self.fail("verdict_block ran past two minutes")
+        timings = [line.split() for line in ran.stdout.splitlines()]
+        self.assertEqual(len(timings), 3)
+        for shape, (small, large) in enumerate(timings):
+            with self.subTest(shape=shape):
+                self.assertLessEqual(float(large), 8 * float(small))
 
 
 class CheckVerdictTest(unittest.TestCase):

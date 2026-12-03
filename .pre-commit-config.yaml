@@ -57,7 +57,11 @@ repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: 3e8a8703264a2f4a69428a0aa4dcb512790b2c8c  # frozen: v6.0.0
     hooks:
+      # tests/fixtures/session-summary.md is a captured session, kept
+      # byte for byte; the three hooks that would rewrite or reject
+      # it leave that one file alone.
       - id: trailing-whitespace
+        exclude: '^tests/fixtures/session-summary\.md$'
       - id: check-added-large-files
       - id: check-ast
       - id: check-json
@@ -119,6 +123,8 @@ repos:
     hooks:
       - id: write-good
         files: "\\.(rst|md|markdown|mdown|mkdn)$"
+        # A captured session, kept byte for byte.
+        exclude: '^tests/fixtures/session-summary\.md$'
 
   - repo: https://github.com/shellcheck-py/shellcheck-py
     rev: a6564f5d57444e123433a5c9af733e3975c77229  # frozen: v0.11.0.1-1
@@ -130,6 +136,8 @@ repos:
     hooks:
       - id: markdownlint
         args: ["--fix"]
+        # A captured session, kept byte for byte.
+        exclude: '^tests/fixtures/session-summary\.md$'
 
   - repo: https://github.com/fsfe/reuse-tool
     rev: bffd9abdccdd86e7926c871a31564913547552c9  # frozen: v6.3.0
