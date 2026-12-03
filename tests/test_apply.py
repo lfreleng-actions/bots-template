@@ -37,6 +37,7 @@ def block(**overrides: Any) -> dict[str, Any]:
     """A valid verdict block with overrides applied."""
     verdict: dict[str, Any] = {
         "schema": 1,
+        "key": TARGET["key"],
         "repository": TARGET["repository"],
         "number": 157,
         "head_sha": SHA,
@@ -152,7 +153,7 @@ class VerdictBlockTest(unittest.TestCase):
 
 
 class CheckVerdictTest(unittest.TestCase):
-    """Every identity field and the token are checked against the target."""
+    """Every identity field, the schema and the token are checked against the target."""
 
     def test_valid_block_has_no_reasons(self) -> None:
         """A block naming this target with a known token is acceptable."""
@@ -162,6 +163,7 @@ class CheckVerdictTest(unittest.TestCase):
         """Wrong schema, target, token or summary each add a reason."""
         faults: list[tuple[dict[str, Any], str]] = [
             ({"schema": 2}, "schema"),
+            ({"key": "repo-158"}, "key"),
             ({"repository": "o/other"}, "repository"),
             ({"number": 158}, "number"),
             ({"head_sha": "b" * 40}, "head_sha"),

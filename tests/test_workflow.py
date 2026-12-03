@@ -459,7 +459,6 @@ class AgentContracts(ReusableWorkflowCase):
         self.assertIn("cat bot-assets/prompt/task.md", packet["run"])
         self.assertIn("## Runtime context", packet["run"])
 
-    @unittest.expectedFailure
     def test_runtime_context_names_the_key_first(self) -> None:
         """The verdict copies ``key`` from the runtime context, so the block prints it."""
         run = self.step("agent", "packet")["run"]

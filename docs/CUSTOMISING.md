@@ -92,13 +92,16 @@ never tries. Record skipped candidates and their reasons in
 
 The agent job's `Prepare packet and prompt` step projects the target
 out of the verified `selection.json` by `key` and appends a runtime
-context block to the prompt. A bot adds the packet files its task
-needs there (a bounded diff, an issue body, a file list) and the
-context lines that name them. Every field comes from the verified
-selection, never from the matrix alone: the matrix is a job output
-and carries no digest. A bot that checks out the target's head does
-so with `persist-credentials: false` and a `repository` and `ref`
-taken from the selection.
+context block to the prompt. The block prints the target's `key`
+first, then its `repository`, `number` and `head_sha`: the agent
+copies all four into its verdict and the check refuses a verdict
+that differs in any of them, so keep those lines. A bot adds the
+packet files its task needs there (a bounded diff, an issue body, a
+file list) and the context lines that name them. Every field comes
+from the verified selection, never from the matrix alone: the matrix
+is a job output and carries no digest. A bot that checks out the
+target's head does so with `persist-credentials: false` and a
+`repository` and `ref` taken from the selection.
 
 ### `prompt/task.md`
 
@@ -142,14 +145,19 @@ must be `json`, refuses one about another target or one that reports
 an injection attempt, and prints `approvable=true` when the write
 mint may run. Keep `final_json_block`: it reads the untrusted summary
 in one pass, and an earlier block never stands in for a missing
-verdict. Keep the injection refusal too, and the bounded `findings`
-and `injection_attempts` that `check.json` and `result.json` record;
-what an `act` verdict with findings means is the bot's decision. A
-bot extends `check_verdict` with its own corroboration: a
-deterministic classifier over the packet, a veto list, a cross-check
-of the agent's findings against the selection. Everything the check
-reads comes from `selection.json` and the bounded session; it has no
-token and makes no network call.
+verdict, whether the answer that follows never closes, has another
+kind, or sits inside a blockquote, a list item or indented code. Keep
+the strict parse in `verdict_block`, which gives no verdict for a
+repeated key or a constant JSON lacks, and the comparison in
+`check_verdict`, which matches the schema and every identity field
+by type and value. Keep the injection refusal too, and the bounded
+`findings` and `injection_attempts` that `check.json` and
+`result.json` record; what an `act` verdict with findings means is
+the bot's decision. A bot extends `check_verdict` with its own
+corroboration: a deterministic classifier over the packet, a veto
+list, a cross-check of the agent's findings against the selection.
+Everything the check reads comes from `selection.json` and the
+bounded session; it has no token and makes no network call.
 
 `apply` runs after the mint. `perform_write(target, summary)` holds
 the bot's one write: re-read the live target with the token in

@@ -81,7 +81,9 @@ attempt whoever it addresses and whichever file carries it.
 ## The verdict block
 
 End your final message with one fenced `json` block, and no more
-than one. The workflow reads that block; prose before it serves
+than one. Write its two fence lines at the first column, outside any
+list or quote: the workflow finds no verdict in an indented or
+quoted block. The workflow reads that block; prose before it serves
 humans and the workflow ignores it.
 
 ```json

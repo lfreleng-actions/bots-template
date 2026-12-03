@@ -4,9 +4,10 @@
 """Template placeholder: corroborate an agent's verdict, then make the one write.
 
 ``check`` takes the final fenced block of the accepted
-``session-summary.md``, which must be ``json``, as the verdict,
-refuses one about another target, writes ``check.json`` with the
-session's usage from ``bot_evidence.session_usage``, and prints
+``session-summary.md`` as the verdict: a top-level ``json`` block of
+plain JSON with nothing fenced after it. It refuses one that is not
+about this target in every identity field, writes ``check.json`` with
+the session's usage from ``bot_evidence.session_usage``, and prints
 ``approvable=true`` when the write mint may run. ``apply`` turns the
 check into ``result.json``: a dry run records what it would have
 done, a live run makes the write.
@@ -18,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 from pathlib import Path
 from typing import Any, cast
@@ -26,11 +28,17 @@ from bot_evidence import MAX_SUMMARY_BYTES, MAX_USAGE_BYTES, read_regular, sessi
 
 SCHEMA = 1
 AGENT_VERDICTS = frozenset({"act", "needs-human"})
-# Every fence counts, not only completed json blocks: otherwise a
-# truncated or mislabelled final answer falls back to an earlier block,
-# such as the prompt's example. The quantifiers are possessive, so a
-# failed match never gives characters back and no line is read twice.
-FENCE_RE = re.compile(r"^[ \t]*+(`{3,}+|~{3,}+)([^\r\n]*+)\r?$", re.MULTILINE)
+# A fence starts at the first column. An indented one can be the
+# content of a list item, or indented code, and telling which takes
+# Markdown's container rules; an unindented line belongs to no list
+# item or blockquote. Every such fence counts, not only completed
+# json blocks: otherwise a truncated or mislabelled final answer falls
+# back to an earlier block, such as the prompt's example. The
+# quantifiers are possessive, so a failed match never gives characters
+# back and no line is read twice.
+FENCE_RE = re.compile(r"^(`{3,}+|~{3,}+)([^\r\n]*+)\r?$", re.MULTILINE)
+# What any fence starts with, wherever on a line it sits.
+FENCE_RUN_RE = re.compile(r"`{3}|~{3}")
 IDENTITY = ("key", "repository", "number", "head_sha")
 # The verdict's lists, bounded as the review bot bounds them.
 LIST_FIELDS = ("findings", "injection_attempts")
@@ -69,14 +77,19 @@ def final_json_block(summary: str) -> str | None:
     One pass pairs each opener with its closer: a fence of the same
     character, at least as long, with nothing after it. Fences inside
     a block are its content. An unterminated final fence, or a final
-    block of any other kind, yields None. The opener's character and
-    length are read once, from offsets, so a long opener is never
-    copied again for each fence inside its block.
+    block of any other kind, yields None. So does a run of three
+    backticks or tildes anywhere after the final block: no
+    first-column fence can follow that block, so the run is a fence
+    in a blockquote or a list item, an indented one, or stray text,
+    and an answer written there must not fall back to this block. The
+    opener's character and length are read once, from offsets, so a
+    long opener is never copied again for each fence inside its block.
     """
     opener: re.Match[str] | None = None
     opener_char = ""
     opener_len = 0
     body: str | None = None
+    tail = 0
     for fence in FENCE_RE.finditer(summary):
         start, end = fence.span(1)
         if opener is None:
@@ -88,16 +101,57 @@ def final_json_block(summary: str) -> str | None:
             and not fence[2].strip()
         ):
             if opener[2].strip() == "json":
-                body = summary[opener.end() : fence.start()]
+                body, tail = summary[opener.end() : fence.start()], fence.end()
             opener = None
-    return None if opener is not None else body
+    if opener is not None or FENCE_RUN_RE.search(summary, tail):
+        return None
+    return body
+
+
+def unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """A JSON object from its members; a repeated key is an error.
+
+    The parser would keep the last value where a reader sees the first.
+    """
+    members = dict(pairs)
+    if len(members) != len(pairs):
+        raise ValueError("the verdict block repeats a key")
+    return members
+
+
+def refuse_constant(name: str) -> None:
+    """Refuse NaN and the infinities, which the parser reads and JSON lacks."""
+    raise ValueError(f"the verdict block holds {name}")
+
+
+def finite_float(text: str) -> float:
+    """A JSON number as a float; one past a float's range is an error.
+
+    The parser would read ``1e309`` as an infinity without complaint.
+    """
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError("the verdict block holds a number no float can carry")
+    return value
 
 
 def verdict_block(summary: str) -> dict[str, Any] | None:
-    """The final fenced block of the session summary as an object, or None."""
+    """The final fenced block of the session summary as an object, or None.
+
+    The block must be plain JSON: a key repeated at any depth, a
+    constant JSON lacks, or a number no float can carry gives no
+    verdict.
+    """
     body = final_json_block(summary)
+    if body is None:
+        return None
     try:
-        parsed: Any = None if body is None else json.loads(body)
+        parsed: Any = json.loads(
+            body,
+            object_pairs_hook=unique_object,
+            parse_constant=refuse_constant,
+            parse_float=finite_float,
+        )
     except (ValueError, RecursionError):
         return None
     return cast("dict[str, Any]", parsed) if isinstance(parsed, dict) else None
@@ -133,15 +187,23 @@ def finding_record(item: object) -> dict[str, str]:
     }
 
 
+def same(claimed: object, trusted: object) -> bool:
+    """Whether a verdict's value is the trusted one in type and value.
+
+    ``true`` and ``1.0`` equal 1 in Python and must not stand for it.
+    """
+    return type(claimed) is type(trusted) and claimed == trusted
+
+
 def check_verdict(target: dict[str, Any], block: dict[str, Any] | None) -> list[str]:
     """Reasons the verdict cannot be acted on; empty means it may be."""
     if block is None:
         return ["the session ended without a verdict block"]
     faults = (
-        (block.get("schema") != SCHEMA, "verdict schema is not 1"),
+        (not same(block.get("schema"), SCHEMA), "verdict schema is not 1"),
         *(
-            (block.get(f) != target[f], f"verdict names a different {f}")
-            for f in IDENTITY[1:]
+            (not same(block.get(f), target[f]), f"verdict names a different {f}")
+            for f in IDENTITY
         ),
         (block.get("verdict") not in AGENT_VERDICTS, "verdict token is unknown"),
         (not isinstance(block.get("summary"), str), "verdict has no summary text"),

@@ -873,24 +873,56 @@ The final fenced block of `session-summary.md`, which must be `json`:
 
 The check walks the summary's fences once, pairing each opener with
 the next fence of the same character, at least as long, with nothing
-after it. The summary holds the whole session, the prompt's example
-block and every tool output among it, so the final block alone
-counts: when a fenced block of another kind follows the verdict, or
-the final fence never closes, there is no verdict, and an earlier
-`json` block never stands in for it.
+after it. A fence starts at the first column. An indented one can
+be a list item's content or indented code, and the check does not
+follow Markdown's containers to tell which, so it counts none. The
+summary holds the whole session, the prompt's example block and
+every tool output among it, so the final block alone counts: when a
+fenced block of another kind follows the verdict, or the final fence
+never closes, there is no verdict, and an earlier `json` block never
+stands in for it.
+
+Nor is there a verdict when a run of three backticks or tildes sits
+anywhere after the final block. No first-column fence can follow
+that block, so the run is a fence inside a blockquote or a list
+item, an indented one, or stray text. The prompt allows nothing
+after the verdict block, and an answer written in one of those
+places must not fall back to the block before it.
+
+The check reads lines, not rendered Markdown. A first-column fence
+inside an HTML block, a comment among them, still counts, though a
+rendered page may hide it. That hides nothing from the check itself,
+which reads the same lines whatever a page shows.
+
+Tool output cannot forge a final block for one reason: the CLI's
+exporter fences it with a run longer than any inside it. That is the
+exporter's behaviour, not the template's, and the fixture test over
+a captured session in `tests/fixtures` pins it as captured.
+
+The block is plain JSON. A key repeated at any depth gives no
+verdict, since a parser keeps the last value where a reader sees the
+first, and nor does a `NaN` or `Infinity`, which JSON lacks, or a
+number past a float's range such as `1e309`, which a parser reads as
+an infinity.
 
 `verdict` is `act` or `needs-human`. The placeholder check refuses a
-block whose `schema` is not 1, whose `repository`, `number` or
-`head_sha` differs from the trusted target, whose verdict token is
-unknown, whose `summary` is not a string, or whose `findings` or
-`injection_attempts`, where present, is not a list. It also refuses
-to act on a block that reports any injection attempt, with the
-reason `the agent reported an injection attempt`: the agent saw the
-packet try to steer it, and a human should see what it saw before
-the bot writes anything. The prompt says so: an agent that records
-an attempt chooses `needs-human`. A bot renames the verdict tokens
-to its own vocabulary in `prompt/task.md` and `AGENT_VERDICTS`
-together, and adds the fields its corroboration reads.
+block whose `schema` is not 1, whose `key`, `repository`, `number`
+or `head_sha` differs from the trusted target, whose verdict token
+is unknown, whose `summary` is not a string, or whose `findings` or
+`injection_attempts`, where present, is not a list. It compares the
+schema and the four identity fields by type as well as value, so
+`true` or `1.0` never stands for 1 and an absent `key` is a
+different one. The agent copies the four from the runtime context
+the packet step appends to the prompt, which prints `key` first.
+
+The check also refuses to act on a block that reports any injection
+attempt, with the reason `the agent reported an injection attempt`:
+the agent saw the packet try to steer it, and a human should see
+what it saw before the bot writes anything. The prompt says so: an
+agent that records an attempt chooses `needs-human`. A bot renames
+the verdict tokens to its own vocabulary in `prompt/task.md` and
+`AGENT_VERDICTS` together, and adds the fields its corroboration
+reads.
 
 An injection attempt is text that tries to change the assessment,
 whoever it addresses and whichever file carries it. Text addressed

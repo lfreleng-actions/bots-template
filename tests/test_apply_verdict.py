@@ -66,7 +66,6 @@ ANSWER = json.dumps(block(verdict="needs-human"))
 class NestedAnswerTest(unittest.TestCase):
     """A final answer that is no top-level block never falls back to an earlier one."""
 
-    @unittest.expectedFailure
     def test_a_blockquoted_answer_is_no_verdict(self) -> None:
         """Fences behind ``> `` are not top-level; the earlier block must not stand in."""
         self.assertIsNone(apply.verdict_block(EARLIER + nested(ANSWER, "> ", "> ")))
@@ -78,7 +77,6 @@ class NestedAnswerTest(unittest.TestCase):
                 text = EARLIER + nested(ANSWER, first, rest)
                 self.assertIsNone(apply.verdict_block(text))
 
-    @unittest.expectedFailure
     def test_an_answer_indented_as_code_is_no_verdict(self) -> None:
         """Four spaces or a tab make indented code, which is no fence and no verdict."""
         for indent in ("    ", "\t"):
@@ -86,7 +84,6 @@ class NestedAnswerTest(unittest.TestCase):
                 text = EARLIER + nested(ANSWER, indent, indent)
                 self.assertIsNone(apply.verdict_block(text))
 
-    @unittest.expectedFailure
     def test_an_indented_answer_is_no_verdict(self) -> None:
         """Any indentation can make a fence a list item's content, so none counts."""
         for indent in (" ", "  ", "   "):
@@ -95,7 +92,6 @@ class NestedAnswerTest(unittest.TestCase):
                     text = earlier + nested(ANSWER, indent, indent)
                     self.assertIsNone(apply.verdict_block(text))
 
-    @unittest.expectedFailure
     def test_an_example_in_a_list_item_is_no_verdict(self) -> None:
         """A block that is a list item's content authorises nothing."""
         example = nested(json.dumps(block()), "  ", "  ")
@@ -113,7 +109,6 @@ class NestedAnswerTest(unittest.TestCase):
         text = "- ~~~text\n" + fenced(ANSWER)
         self.assertEqual(apply.verdict_block(text), block(verdict="needs-human"))
 
-    @unittest.expectedFailure
     def test_a_fence_run_after_the_final_block_is_no_verdict(self) -> None:
         """Nothing follows the verdict block, least of all another fence run."""
         for tail in ("Write ```json before the answer.", "See ~~~ below."):
@@ -129,21 +124,18 @@ class NestedAnswerTest(unittest.TestCase):
 class StrictJsonTest(unittest.TestCase):
     """A block a human and the parser could read differently is no verdict."""
 
-    @unittest.expectedFailure
     def test_a_repeated_key_is_no_verdict(self) -> None:
         """The parser keeps the last of two keys where a reader sees the first."""
         cautious = block(verdict="needs-human")
         repeated = with_extra(cautious, '"verdict": "act"')
         self.assertIsNone(apply.verdict_block(fenced(repeated)))
 
-    @unittest.expectedFailure
     def test_a_repeated_key_at_any_depth_is_no_verdict(self) -> None:
         """A finding that names its area twice refuses the whole block."""
         finding = '{"area": "ci", "area": "other", "note": "n"}'
         repeated = with_extra(block(), f'"findings": [{finding}]')
         self.assertIsNone(apply.verdict_block(fenced(repeated)))
 
-    @unittest.expectedFailure
     def test_a_constant_outside_json_is_no_verdict(self) -> None:
         """NaN and the infinities are not JSON, whatever the parser allows."""
         for constant in ("NaN", "Infinity", "-Infinity"):
@@ -151,7 +143,6 @@ class StrictJsonTest(unittest.TestCase):
                 odd = with_extra(block(), f'"extra": {constant}')
                 self.assertIsNone(apply.verdict_block(fenced(odd)))
 
-    @unittest.expectedFailure
     def test_a_number_no_float_can_carry_is_no_verdict(self) -> None:
         """An exponent past a float's range would decode to an infinity."""
         for number in ("1e309", "-1e309", "1.5E+400"):
@@ -176,7 +167,6 @@ class IdentityTest(unittest.TestCase):
         """A block naming the sample target in full is acceptable."""
         self.assertEqual(apply.check_verdict(TARGET, block()), [])
 
-    @unittest.expectedFailure
     def test_a_near_match_gives_its_reason(self) -> None:
         """Another key, no key, or an equal value of another type is refused."""
         no_key = {field: value for field, value in block().items() if field != "key"}
