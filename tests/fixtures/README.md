@@ -56,6 +56,12 @@ backticks, so those blocks stay content and the final message's
 block is the verdict. That wrapping belongs to the exporter; the
 test pins it as captured.
 
+`tests/test_bot_evidence.py` reads `usage.json` through
+`session_usage` and asserts the figures the file holds. That proves
+the reader reads a real file. It does not watch the CLI: when a
+later release renames a key, the test keeps passing until someone
+captures the files again.
+
 ## Capturing again
 
 Run the pinned CLI with the flags above on a task long enough to

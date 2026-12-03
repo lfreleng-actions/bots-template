@@ -21,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 evidence = import_module("bot_evidence")
 
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
 SELECTION = b'{"schema": 1, "targets": []}\n'
 LEDGER = b'{"schema": 1, "entries": []}\n'
 LIMIT = evidence.MAX_EVIDENCE_BYTES
@@ -34,6 +35,11 @@ def digest(content: bytes) -> str:
 def expect(selection: str, ledger: str) -> list[tuple[str, str, int]]:
     """Expectations for the two sample files at the default limit."""
     return [("selection.json", selection, LIMIT), ("ledger.json", ledger, LIMIT)]
+
+
+def kind(value: object) -> type:
+    """The exact type of a value: a boolean is an int to isinstance, not here."""
+    return type(value)
 
 
 def sample_usage() -> dict[str, Any]:
@@ -188,6 +194,97 @@ class SessionUsageTest(unittest.TestCase):
                 got = evidence.session_usage({"modelMetrics": metrics})
                 self.assertIsNone(got["usage"])
 
+    def test_a_captured_file_reads_into_its_figures(self) -> None:
+        """A usage.json the CLI wrote reads through into the figures it holds."""
+        parsed = json.loads((FIXTURES / "usage.json").read_text(encoding="utf-8"))
+        got = evidence.session_usage(parsed)
+        self.assertEqual((got["premium_requests"], got["agent_seconds"]), (1.0, 16))
+        [model] = got["usage"]["models"]
+        named = ("model", "requests", "premium_requests", "nano_aiu")
+        self.assertEqual(
+            tuple(model[field] for field in named),
+            ("gpt-6-astra", 6, 1, 36306250000),
+        )
+        for field, _ in evidence.USAGE_TOKEN_FIELDS:
+            with self.subTest(field=field):
+                self.assertIs(kind(model[field]), int)
+
+    @unittest.expectedFailure
+    def test_a_count_must_be_whole(self) -> None:
+        """A count with a fraction is left out, never rounded down."""
+        usage = sample_usage()
+        metrics = usage["modelMetrics"]["gpt-6-astra"]
+        metrics["requests"]["count"] = 2.9
+        metrics["usage"]["inputTokens"] = 0.5
+        metrics["usage"]["outputTokens"] = 805.0
+        model = evidence.session_usage(usage)["usage"]["models"][0]
+        self.assertNotIn("requests", model)
+        self.assertNotIn("input_tokens", model)
+        self.assertIs(kind(model["output_tokens"]), int)
+        self.assertEqual(model["output_tokens"], 805)
+
+    @unittest.expectedFailure
+    def test_a_figure_past_the_bound_is_left_out(self) -> None:
+        """No figure passes 2**53, where a float stops counting every integer."""
+        bound = evidence.MAX_FIGURE
+        self.assertEqual(bound, 2**53)
+        for big in (1e300, bound + 1, float(2 * bound)):
+            usage = sample_usage()
+            usage["totalPremiumRequestCost"] = big
+            usage["totalApiDurationMs"] = big
+            usage["totalNanoAiu"] = big
+            usage["modelMetrics"]["gpt-6-astra"]["usage"]["inputTokens"] = big
+            with self.subTest(big=big):
+                got = evidence.session_usage(usage)
+                self.assertIsNone(got["premium_requests"])
+                self.assertIsNone(got["agent_seconds"])
+                self.assertNotIn("nano_aiu", got["usage"])
+                self.assertNotIn("input_tokens", got["usage"]["models"][0])
+        usage = sample_usage()
+        usage["totalNanoAiu"] = float(bound)
+        usage["totalPremiumRequestCost"] = bound
+        got = evidence.session_usage(usage)
+        self.assertEqual(got["usage"]["nano_aiu"], bound)
+        self.assertIs(kind(got["usage"]["nano_aiu"]), int)
+        self.assertEqual(got["premium_requests"], float(bound))
+
+    @unittest.expectedFailure
+    def test_models_past_the_eighth_are_counted(self) -> None:
+        """The record says how many models it left out, and nothing when none."""
+        usage = sample_usage()
+        sample = usage["modelMetrics"].pop("gpt-6-astra")
+        usage["modelMetrics"] = {f"model-{n}": sample for n in range(11)}
+        usage["modelMetrics"]["no-figure"] = {"requests": {"count": True}}
+        record = evidence.session_usage(usage)["usage"]
+        self.assertEqual(len(record["models"]), 8)
+        self.assertEqual(record["models_dropped"], 3)
+        self.assertNotIn(
+            "models_dropped", evidence.session_usage(sample_usage())["usage"]
+        )
+
+
+class BoundedNumberTest(unittest.TestCase):
+    """The one number check every usage figure passes through."""
+
+    @unittest.expectedFailure
+    def test_a_number_within_the_bound_is_a_float(self) -> None:
+        """An int or float from 0 to 2**53 comes back as a float."""
+        for value in (0, 7, 2.5, 2**53, float(2**53)):
+            with self.subTest(value=value):
+                got = evidence.bounded_number(value)
+                self.assertEqual(got, value)
+                self.assertIs(kind(got), float)
+        self.assertEqual(str(evidence.bounded_number(-0.0)), "0.0")
+
+    @unittest.expectedFailure
+    def test_anything_else_is_none(self) -> None:
+        """A boolean, a non-number, a negative, a non-finite or a larger number is none."""
+        odd: list[Any] = [True, False, "7", None, [], -1, -0.5, 2**53 + 1, 1e300]
+        odd += [10**400, float("inf"), float("-inf"), float("nan")]
+        for value in odd:
+            with self.subTest(value=value):
+                self.assertIsNone(evidence.bounded_number(value))
+
 
 class UsageTotalsTest(unittest.TestCase):
     """Totals across result files, each figure checked again as it is summed."""
@@ -276,6 +373,79 @@ class UsageTotalsTest(unittest.TestCase):
             {"agent_seconds": 5},
         ]
         self.assertEqual(evidence.spend_totals(results), (0.0, 10**308 + 5))
+
+    @unittest.expectedFailure
+    def test_usage_counts_are_field_names(self) -> None:
+        """The shared module names the count fields and no column headings."""
+        tokens = [field for field, _ in evidence.USAGE_TOKEN_FIELDS]
+        self.assertEqual(evidence.USAGE_COUNTS, ("requests", *tokens, "nano_aiu"))
+
+    @unittest.expectedFailure
+    def test_a_total_stays_within_the_bound(self) -> None:
+        """A figure that would carry a total past 2**53 adds nothing."""
+        bound = 2**53
+        big = model_usage("gpt-6-astra", premium_requests=float(bound), nano_aiu=bound)
+        past = model_usage("gpt-6-astra", nano_aiu=bound + 1, requests=10**400)
+        results = [{"usage": {"models": [row]}} for row in (big, big, past)]
+        [total] = evidence.usage_totals(results)
+        self.assertEqual(total["premium_requests"], float(bound))
+        self.assertEqual(total["nano_aiu"], bound)
+        self.assertEqual(total["requests"], 14)
+        self.assertEqual(total["sessions"], 3)
+        json.dumps(total, allow_nan=False)
+        many = [model_usage(f"model-{n}") for n in range(1, 21)]
+        self.assertEqual(len(evidence.usage_totals([{"usage": {"models": many}}])), 8)
+        spent: list[dict[str, Any]] = [
+            {"premium_requests": float(bound), "agent_seconds": bound},
+            {"premium_requests": 1e300, "agent_seconds": bound + 1},
+            {"premium_requests": float(bound), "agent_seconds": 5},
+        ]
+        self.assertEqual(evidence.spend_totals(spent), (float(bound), bound))
+
+    @unittest.expectedFailure
+    def test_spend_no_result_carries_is_none(self) -> None:
+        """A figure no result recorded is none, which is not a zero."""
+        unrecorded: list[dict[str, Any]] = [{}, {"premium_requests": None}]
+        unrecorded.append({"premium_requests": True, "agent_seconds": 2.5})
+        self.assertEqual(evidence.spend_totals(unrecorded), (None, None))
+        self.assertEqual(evidence.spend_totals([]), (None, None))
+        self.assertEqual(evidence.spend_totals([{"premium_requests": 0}]), (0.0, None))
+        self.assertEqual(evidence.spend_totals([{"agent_seconds": 0}]), (None, 0))
+
+    @unittest.expectedFailure
+    def test_recorded_usage_needs_an_accepted_figure(self) -> None:
+        """A result records usage when any figure it carries passes the check."""
+        carrying: list[dict[str, Any]] = [
+            {"premium_requests": 0.0},
+            {"agent_seconds": 0},
+            {"usage": {"nano_aiu": 5}},
+            {"usage": {"last_call_input_tokens": 5}},
+            {"usage": {"models": [model_usage("gpt-6-astra")]}},
+        ]
+        empty: list[dict[str, Any]] = [
+            {},
+            {"premium_requests": None, "agent_seconds": None, "usage": None},
+            {"premium_requests": True, "agent_seconds": 2.5},
+            {"usage": {"nano_aiu": -1, "models": [{"model": "gpt-6-astra"}]}},
+            {"usage": {"models_dropped": 3}},
+        ]
+        for result in carrying:
+            with self.subTest(result=result):
+                self.assertIs(evidence.recorded_usage(result), True)
+        for result in empty:
+            with self.subTest(result=result):
+                self.assertIs(evidence.recorded_usage(result), False)
+
+    @unittest.expectedFailure
+    def test_dropped_models_sum_across_results(self) -> None:
+        """Each result's count of models left out adds up; an odd one adds nothing."""
+        results: list[dict[str, Any]] = [
+            {"usage": {"models_dropped": dropped}}
+            for dropped in (3, 2, True, -1, 2.0, "4", 2**53 + 1)
+        ]
+        results += [{}, {"usage": None}]
+        self.assertEqual(evidence.dropped_models(results), 5)
+        self.assertEqual(evidence.dropped_models([]), 0)
 
 
 class ReadRegularTest(unittest.TestCase):
