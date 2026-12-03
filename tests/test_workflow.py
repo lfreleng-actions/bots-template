@@ -32,6 +32,7 @@ WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
 REUSABLE = WORKFLOWS / "bot.yaml"
 CRON = WORKFLOWS / "bot-cron.yaml"
 TESTING = WORKFLOWS / "testing.yaml"
+CONFIG = Path(__file__).resolve().parents[1] / "config" / "bot.json"
 
 # PyYAML reads the bare `on:` key as boolean true.
 TRIGGERS = True
@@ -77,6 +78,8 @@ SETUP_UV_STEPS = 5
 COMMIT_PIN = re.compile(r"^[^@\s]+@[0-9a-f]{40}$")
 SECRET_REFERENCE = re.compile(r"secrets\.[A-Za-z0-9_]+")
 ALLOW_CONFIG = re.compile(r"^@[0-9a-f]{40}$")
+# The levels a GitHub App permission is granted at, lowest first.
+GRANT_LEVELS = ("read", "write", "admin")
 # The Copilot CLI's --reasoning-effort levels (1.0.105 --help).
 CLI_EFFORT_LEVELS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 TUNING_INPUTS = ("reasoning_effort", "max_ai_credits")
@@ -464,6 +467,31 @@ class MintProvenanceContracts(ReusableWorkflowCase):
         """The write token covers the matrix entry's repository and no other."""
         mint = self.action("apply", APP_TOKEN)
         self.assertEqual(mint["with"]["repositories"], "${{ matrix.repo_name }}")
+
+    def test_no_mint_asks_for_more_than_the_config_allows(self) -> None:
+        """Each permission a mint requests is in allowed_permissions, within its level.
+
+        The gate holds the App to that list, so a mint that asks for
+        more would fail at run time; this fails the pull request first.
+        """
+        config = cast(dict[str, Any], json.loads(CONFIG.read_text(encoding="utf-8")))
+        if "allowed_permissions" not in config:
+            self.skipTest("config/bot.json lists no allowed permissions")
+        allowed = cast(dict[str, str], config["allowed_permissions"])
+        requested = [
+            (job, str(key).removeprefix("permission-").replace("-", "_"), str(level))
+            for job in self.jobs
+            for mint in self.actions(job, APP_TOKEN)
+            for key, level in mint["with"].items()
+            if str(key).startswith("permission-")
+        ]
+        self.assertTrue(requested)
+        for job, name, level in requested:
+            with self.subTest(job=job, permission=name):
+                self.assertIn(name, allowed)
+                self.assertLessEqual(
+                    GRANT_LEVELS.index(level), GRANT_LEVELS.index(allowed[name])
+                )
 
 
 class AgentContracts(ReusableWorkflowCase):
