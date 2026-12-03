@@ -85,8 +85,6 @@ SECRET_REFERENCE = re.compile(r"secrets\.[A-Za-z0-9_]+")
 ALLOW_CONFIG = re.compile(r"^@[0-9a-f]{40}$")
 # The levels a GitHub App permission is granted at, lowest first.
 GRANT_LEVELS = ("read", "write", "admin")
-# The Copilot CLI's --reasoning-effort levels (1.0.105 --help).
-CLI_EFFORT_LEVELS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 TUNING_INPUTS = ("reasoning_effort", "max_ai_credits")
 TUNING_ENV = {
     "REASONING_EFFORT": "${{ inputs.reasoning_effort }}",
@@ -788,9 +786,17 @@ class InputContracts(ReusableWorkflowCase):
                     self.assertEqual(step["env"][name], value)
                 self.assertNotIn("inputs.reasoning_effort", step["run"])
                 self.assertNotIn("inputs.max_ai_credits", step["run"])
-        prepare = flatten(self.step("prepare", "Prepare evidence")["run"])
-        self.assertIn('--reasoning-effort "$REASONING_EFFORT"', prepare)
-        self.assertIn('--max-ai-credits "$MAX_AI_CREDITS"', prepare)
+        selection = flatten(self.step("prepare", "Prepare evidence")["run"])
+        self.assertIn('--reasoning-effort "$REASONING_EFFORT"', selection)
+        self.assertIn('--max-ai-credits "$MAX_AI_CREDITS"', selection)
+
+    def test_check_inputs_lists_the_levels_the_selection_knows(self) -> None:
+        """The step's case arm is ``prepare``'s level list, plus empty."""
+        run = str(self.step("prepare", "budget")["run"])
+        arm = re.search(r'case "\$REASONING_EFFORT" in\s+(\S+)\) ;;', run)
+        self.assertIsNotNone(arm)
+        levels = arm[1].split("|") if arm else []
+        self.assertEqual(levels, ["''", *prepare.REASONING_EFFORTS])
 
 
 class CronContracts(WorkflowCase):
@@ -835,18 +841,14 @@ class CronContracts(WorkflowCase):
             self.jobs["bot"]["with"]["model"], "${{ needs.options.outputs.model }}"
         )
 
-    def test_dispatch_forwards_session_tuning(self) -> None:
-        """The form offers both, empty by default, and forwards them as typed."""
+    def test_dispatch_offers_session_tuning(self) -> None:
+        """The form offers both as strings, empty by default."""
         inputs = self.triggers["workflow_dispatch"]["inputs"]
         for name in TUNING_INPUTS:
             with self.subTest(input=name):
                 self.assertEqual(inputs[name]["type"], "string")
                 self.assertEqual(inputs[name]["default"], "")
-                self.assertEqual(
-                    self.jobs["bot"]["with"][name], f"${{{{ inputs.{name} || '' }}}}"
-                )
 
-    @unittest.expectedFailure
     def test_scheduled_run_takes_session_tuning_from_variables(self) -> None:
         """A dispatch value wins; a schedule falls back to a repository variable."""
         forwarded = self.jobs["bot"]["with"]
@@ -1241,11 +1243,11 @@ class SessionTuningScriptTests(ReusableWorkflowCase):
         return self.run_step("prepare", "budget", env).returncode
 
     def test_check_inputs_refuses_anything_but_a_level_or_a_count(self) -> None:
-        """Empty or a CLI level; empty or a positive integer. Nothing else."""
-        for effort in ("", *CLI_EFFORT_LEVELS):
+        """Empty or a level ``prepare`` lists; empty or a whole number of credits."""
+        for effort in ("", *prepare.REASONING_EFFORTS):
             with self.subTest(effort=effort):
                 self.assertEqual(self.check_inputs(effort, ""), 0)
-        for credits in ("", "1", "250"):
+        for credits in ("", "40", "250"):
             with self.subTest(credits=credits):
                 self.assertEqual(self.check_inputs("", credits), 0)
         for effort in ("High", "extreme", " low", "low ", "low,high"):
@@ -1255,7 +1257,6 @@ class SessionTuningScriptTests(ReusableWorkflowCase):
             with self.subTest(bad_credits=credits):
                 self.assertNotEqual(self.check_inputs("", credits), 0)
 
-    @unittest.expectedFailure
     def test_credit_cap_has_the_same_bounds_in_the_step_and_the_selection(
         self,
     ) -> None:
@@ -1327,7 +1328,6 @@ class SessionTuningScriptTests(ReusableWorkflowCase):
 class TuningDescriptionContracts(unittest.TestCase):
     """What each form tells an operator about the cap matches the check."""
 
-    @unittest.expectedFailure
     def test_every_cap_description_states_the_bounds_and_the_fan_out(self) -> None:
         """The range comes from ``prepare``; a run spends it once per target."""
         bounds = (str(prepare.MIN_AI_CREDITS), str(prepare.MAX_AI_CREDITS))

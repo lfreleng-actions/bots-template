@@ -46,11 +46,17 @@ on:
       reasoning_effort:
         description: >-
           Reasoning effort per session (none, minimal, low, medium,
-          high, xhigh or max; empty = the model's default)
+          high, xhigh or max; empty = BOT_REASONING_EFFORT, else the
+          model's default). Checked against the CLI's list alone: a
+          model can still refuse an accepted level in each session
         type: string
         default: ''
       max_ai_credits:
-        description: 'AI credits per session at most (empty = no cap)'
+        description: >-
+          AI credits per session at most, 30 to 100000 (empty =
+          BOT_MAX_AI_CREDITS, else no cap). A run starts up to
+          max_targets sessions, so it can spend max_targets times
+          the cap; max_targets 0 lifts that limit
         type: string
         default: ''
       repositories:
@@ -123,9 +129,13 @@ jobs:
       dry_run: >-
         ${{ github.event_name != 'workflow_dispatch' || inputs.dry_run }}
       model: "${{ needs.options.outputs.model }}"
-      # Empty, as on a scheduled run, passes neither flag.
-      reasoning_effort: "${{ inputs.reasoning_effort || '' }}"
-      max_ai_credits: "${{ inputs.max_ai_credits || '' }}"
+      # A dispatch value wins. A scheduled run has no form, so it
+      # takes the repository variables; both empty passes neither
+      # flag. bot.yaml checks whichever value arrives.
+      reasoning_effort: >-
+        ${{ inputs.reasoning_effort || vars.BOT_REASONING_EFFORT || '' }}
+      max_ai_credits: >-
+        ${{ inputs.max_ai_credits || vars.BOT_MAX_AI_CREDITS || '' }}
       repositories: "${{ inputs.repositories || '' }}"
       max_targets: "${{ inputs.max_targets || '20' }}"
       harden_runner_egress: 'block'

@@ -33,6 +33,11 @@ SCHEMA = 1
 TARGET_KEYS = ("key", "repository", "repo_name", "number", "head_sha")
 # The Copilot CLI's --reasoning-effort levels; empty keeps the model's.
 REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+# The CLI refuses a cap below 30 credits. No session of the longest
+# runtime the workflow allows comes near 100000, and a number above
+# that is not a cap.
+MIN_AI_CREDITS = 30
+MAX_AI_CREDITS = 100_000
 CREDITS_RE = re.compile(r"^[1-9][0-9]*$")
 
 
@@ -68,8 +73,26 @@ def select_targets(
     return []
 
 
+def credit_cap(credits: str) -> int:
+    """A credit cap within its bounds, or ValueError.
+
+    The length is checked before the value, so a long digit string is
+    refused without being converted.
+    """
+    if (
+        CREDITS_RE.fullmatch(credits)
+        and len(credits) <= len(str(MAX_AI_CREDITS))
+        and MIN_AI_CREDITS <= int(credits) <= MAX_AI_CREDITS
+    ):
+        return int(credits)
+    raise ValueError(
+        "--max-ai-credits must be empty or an integer from "
+        f"{MIN_AI_CREDITS} to {MAX_AI_CREDITS}"
+    )
+
+
 def session_tuning(effort: str, credits: str) -> tuple[str | None, int | None]:
-    """The reasoning effort and credit cap a run records; None where empty.
+    """The reasoning effort and credit cap a run requested; None where empty.
 
     The workflow's Check inputs step refuses anything else first; this
     check keeps a hand-run selection to the same rule.
@@ -78,9 +101,7 @@ def session_tuning(effort: str, credits: str) -> tuple[str | None, int | None]:
         raise ValueError(
             f"--reasoning-effort must be empty or one of {', '.join(REASONING_EFFORTS)}"
         )
-    if credits and not CREDITS_RE.fullmatch(credits):
-        raise ValueError("--max-ai-credits must be empty or a positive integer")
-    return effort or None, int(credits) if credits else None
+    return effort or None, credit_cap(credits) if credits else None
 
 
 def matrix_for(targets: list[dict[str, Any]]) -> dict[str, Any]:

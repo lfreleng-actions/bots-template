@@ -93,13 +93,23 @@ that runs the scheduled caller:
 
 <!-- markdownlint-disable MD013 -->
 
-| Name                  | Kind                | Value                                                 |
-| --------------------- | ------------------- | ----------------------------------------------------- |
-| `BOT_APP_CLIENT_ID`   | Repository variable | The App's client id; empty limits runs to dry-run     |
-| `BOT_APP_PRIVATE_KEY` | Repository secret   | The App's private key (PEM)                           |
-| `COPILOT_CLI_TOKEN`   | Organisation secret | Fine-grained PAT with Copilot Requests (next section) |
+| Name                   | Kind                | Value                                                                     |
+| ---------------------- | ------------------- | ------------------------------------------------------------------------- |
+| `BOT_APP_CLIENT_ID`    | Repository variable | The App's client id; empty limits runs to dry-run                         |
+| `BOT_APP_PRIVATE_KEY`  | Repository secret   | The App's private key (PEM)                                               |
+| `COPILOT_CLI_TOKEN`    | Organisation secret | Fine-grained PAT with Copilot Requests (next section)                     |
+| `BOT_REASONING_EFFORT` | Repository variable | Optional: the CLI reasoning effort a scheduled run asks for               |
+| `BOT_MAX_AI_CREDITS`   | Repository variable | Optional: AI credits per session at most, 30 to 100000, on scheduled runs |
 
 <!-- markdownlint-enable MD013 -->
+
+The two optional variables exist because a scheduled run has no
+dispatch form: unset, its sessions run at the model's default
+effort with no credit cap. A value typed into the form wins over
+the variable. The cap is per session, and a run starts up to
+`max_targets` sessions, so budget for `max_targets` times
+`BOT_MAX_AI_CREDITS`. The prepare job refuses a level the CLI does
+not list and a cap outside its range, and the run fails there.
 
 `COPILOT_CLI_TOKEN` already exists at organisation level. Confirm
 its repository access policy includes the new repository; a secret

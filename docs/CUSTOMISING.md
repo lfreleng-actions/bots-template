@@ -176,9 +176,15 @@ four steps: declared with empty defaults, checked in `Check inputs`,
 carried by `env:` to `prepare.py` and to the agent step, offered by
 both dispatch forms, and pinned in `InputContracts`,
 `CronContracts`, `TestingContracts` and `SessionTuningScriptTests`,
-which runs the real steps under bash. An input that reaches a
-command line as an optional flag builds an array, as the agent step's
-`tuning` does, so an empty value passes no argument at all.
+which runs the real steps under bash. They show two further habits.
+A scheduled run has no form, so `bot-cron.yaml` falls back to a
+repository variable for each (`inputs.x || vars.BOT_X || ''`). The
+levels and the cap's bounds live once, as constants in `prepare.py`:
+the tests read them there and hold the `Check inputs` step to them,
+which keeps the step and the script from drifting apart. An input
+that reaches a command line as an optional flag builds an array, as
+the agent step's `tuning` does, so an empty value passes no argument
+at all.
 
 The pre-flight gate re-runs those tests at run time, so a bot that
 forgets step 4 fails its next scheduled run rather than its pull

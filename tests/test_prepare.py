@@ -149,7 +149,6 @@ class MainTest(unittest.TestCase):
                 prepare.main(self.argv(*extra))
             self.assertEqual(caught.exception.code, 1)
 
-    @unittest.expectedFailure
     def test_credit_cap_is_bounded(self) -> None:
         """The CLI refuses less than 30; above 100000 a number is no cap."""
         low, high = prepare.MIN_AI_CREDITS, prepare.MAX_AI_CREDITS

@@ -33,13 +33,17 @@ on:
         description: >-
           Copilot CLI reasoning effort for each session: none, minimal,
           low, medium, high, xhigh or max; empty keeps the model's
-          default
+          default. Checked against the CLI's list alone: the levels a
+          model supports vary, and a model can still refuse an
+          accepted level in each session
         type: string
         default: ''
       max_ai_credits:
         description: >-
-          AI credits each session may spend, a positive integer; empty
-          sets no cap
+          AI credits each session may spend, 30 to 100000; empty sets
+          no cap. A run starts up to max_targets sessions, so it can
+          spend max_targets times the cap, and max_targets 0 lifts
+          that limit
         type: string
         default: ''
       repositories:
@@ -213,14 +217,23 @@ jobs:
           [[ "$MODEL" =~ ^[a-z0-9.-]+$ ]] || {
             echo '::error::model must be a lower-case identifier'; exit 1; }
           # The levels the CLI lists in --help; empty keeps the model's.
+          # A model can still refuse a level this accepts.
           case "$REASONING_EFFORT" in
             ''|none|minimal|low|medium|high|xhigh|max) ;;
             *) echo '::error::reasoning_effort must be empty or a CLI level'
                exit 1 ;;
           esac
-          [[ "$MAX_AI_CREDITS" =~ ^([1-9][0-9]*)?$ ]] || {
-            echo '::error::max_ai_credits must be empty or a positive integer'
-            exit 1; }
+          # The CLI refuses a cap below 30 credits. No session of the
+          # longest runtime allowed above comes near 100000, and a
+          # number above that is not a cap. The digit count is checked
+          # first: a long digit string would overflow the comparison.
+          if [ -n "$MAX_AI_CREDITS" ]; then
+            [[ "$MAX_AI_CREDITS" =~ ^[1-9][0-9]{1,5}$ ]] &&
+              [ "$MAX_AI_CREDITS" -ge 30 ] &&
+              [ "$MAX_AI_CREDITS" -le 100000 ] || {
+              echo '::error::max_ai_credits must be empty or 30-100000'
+              exit 1; }
+          fi
           # Expressions cannot add, so the job budget (session plus
           # toolchain setup and upload) is computed here.
           {
