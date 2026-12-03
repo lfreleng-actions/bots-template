@@ -109,7 +109,6 @@ class NestedAnswerTest(unittest.TestCase):
         text = "- ~~~text\n" + fenced(ANSWER)
         self.assertEqual(apply.verdict_block(text), block(verdict="needs-human"))
 
-    @unittest.expectedFailure
     def test_an_example_inside_an_indented_fence_is_no_verdict(self) -> None:
         """An indented opener starts a block, and a first-column fence inside is content."""
         example = fenced(json.dumps(block()))
@@ -121,7 +120,6 @@ class NestedAnswerTest(unittest.TestCase):
                         text = f"{earlier}{indent}{opener}\n{example}{closer}"
                         self.assertIsNone(apply.verdict_block(text))
 
-    @unittest.expectedFailure
     def test_an_opener_the_walk_could_miss_is_no_verdict(self) -> None:
         """Each opens or keeps open a block in CommonMark, so what follows is content."""
         example = fenced(json.dumps(block()))

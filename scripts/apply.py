@@ -28,15 +28,21 @@ from bot_evidence import MAX_SUMMARY_BYTES, MAX_USAGE_BYTES, read_regular, sessi
 
 SCHEMA = 1
 AGENT_VERDICTS = frozenset({"act", "needs-human"})
-# A fence starts at the first column. An indented one can be the
-# content of a list item, or indented code, and telling which takes
-# Markdown's container rules; an unindented line belongs to no list
-# item or blockquote. Every such fence counts, not only completed
-# json blocks: otherwise a truncated or mislabelled final answer falls
-# back to an earlier block, such as the prompt's example. The
+# The walk must see each fence CommonMark sees outside a container,
+# and no other: where the two disagree on whether a block is open, a
+# block's content passes for a block. So a fence has at most three
+# spaces of indentation, and a backtick fence no backtick after its
+# run. The verdict's own two fence lines start at the first column.
+# An indented block can be the content of a list item, and telling
+# takes Markdown's container rules; an unindented line belongs to no
+# list item or blockquote. Every fence counts, not only completed
+# json blocks: otherwise a truncated or mislabelled final answer
+# falls back to an earlier block, such as the prompt's example. The
 # quantifiers are possessive, so a failed match never gives characters
-# back and no line is read twice.
-FENCE_RE = re.compile(r"^(`{3,}+|~{3,}+)([^\r\n]*+)\r?$", re.MULTILINE)
+# back and no line is read more than twice.
+FENCE_RE = re.compile(r"^( {0,3}+)(`{3,}+(?=[^`\n]*+$)|~{3,}+)([^\n]*+)$", re.MULTILINE)
+# What may surround a fence's label, or follow a closing fence.
+BLANKS = " \t"
 # What any fence starts with, wherever on a line it sits.
 FENCE_RUN_RE = re.compile(r"`{3}|~{3}")
 IDENTITY = ("key", "repository", "number", "head_sha")
@@ -76,31 +82,38 @@ def final_json_block(summary: str) -> str | None:
 
     One pass pairs each opener with its closer: a fence of the same
     character, at least as long, with nothing after it. Fences inside
-    a block are its content. An unterminated final fence, or a final
-    block of any other kind, yields None. So does a run of three
-    backticks or tildes anywhere after the final block: no
-    first-column fence can follow that block, so the run is a fence
-    in a blockquote or a list item, an indented one, or stray text,
-    and an answer written there must not fall back to this block. The
+    a block are its content, whatever their indentation. An
+    unterminated final fence, or a final block of any other kind,
+    yields None, and so does a final json block with an indented
+    fence line: it may be a list item's content. So does a run of
+    three backticks or tildes anywhere after the final block: no
+    fence the walk follows can come after that block, so the run is
+    a fence in a blockquote or behind a list marker, one indented as
+    code, or stray text, and an answer written there must not fall
+    back to this block. Lines end as CommonMark ends them, at a lone
+    carriage return too, and a leading byte order mark is dropped, as
+    a parser may drop it: an opener must not hide behind either. The
     opener's character and length are read once, from offsets, so a
     long opener is never copied again for each fence inside its block.
     """
+    summary = summary.removeprefix("\ufeff")
+    summary = summary.replace("\r\n", "\n").replace("\r", "\n")
     opener: re.Match[str] | None = None
     opener_char = ""
     opener_len = 0
     body: str | None = None
     tail = 0
     for fence in FENCE_RE.finditer(summary):
-        start, end = fence.span(1)
+        start, end = fence.span(2)
         if opener is None:
             opener, body = fence, None
             opener_char, opener_len = summary[start], end - start
         elif (
             summary[start] == opener_char
             and end - start >= opener_len
-            and not fence[2].strip()
+            and not fence[3].strip(BLANKS)
         ):
-            if opener[2].strip() == "json":
+            if opener[3].strip(BLANKS) == "json" and not (opener[1] or fence[1]):
                 body, tail = summary[opener.end() : fence.start()], fence.end()
             opener = None
     if opener is not None or FENCE_RUN_RE.search(summary, tail):

@@ -146,7 +146,9 @@ an injection attempt, and prints `approvable=true` when the write
 mint may run. Keep `final_json_block`: it reads the untrusted summary
 in one pass, and an earlier block never stands in for a missing
 verdict, whether the answer that follows never closes, has another
-kind, or sits inside a blockquote, a list item or indented code. Keep
+kind, or sits inside a blockquote, a list item or indented code. Nor
+does a block's content pass for the verdict: the walk follows each
+fence CommonMark would, an indented outer one included. Keep
 the strict parse in `verdict_block`, which gives no verdict for a
 repeated key or a constant JSON lacks, and the comparison in
 `check_verdict`, which matches the schema and every identity field

@@ -894,9 +894,19 @@ The final fenced block of `session-summary.md`, which must be `json`:
 
 The check walks the summary's fences once, pairing each opener with
 the next fence of the same character, at least as long, with nothing
-after it. A fence starts at the first column. An indented one can
-be a list item's content or indented code, and the check does not
-follow Markdown's containers to tell which, so it counts none. The
+after it. The walk has to see each fence CommonMark sees outside a
+container, and no other: where the two disagree on whether a block
+is open, a block's content passes for a block. So it follows a fence
+with up to three spaces of indentation, takes a backtick run with a
+backtick after it for no fence, lets spaces and tabs alone follow a
+closing fence, ends a line at a lone carriage return, and drops a
+leading byte order mark. An indented opener starts a block, so a
+first-column fence inside that block is its content and never a
+block of its own. The verdict's two fence lines start at the first
+column. An indented block can be a list
+item's content, and the check does not follow Markdown's containers
+to tell, so it follows such a block and never reads it as the
+verdict. The
 summary holds the whole session, the prompt's example block and
 every tool output among it, so the final block alone counts: when a
 fenced block of another kind follows the verdict, or the final fence
@@ -904,9 +914,10 @@ never closes, there is no verdict, and an earlier `json` block never
 stands in for it.
 
 Nor is there a verdict when a run of three backticks or tildes sits
-anywhere after the final block. No first-column fence can follow
-that block, so the run is a fence inside a blockquote or a list
-item, an indented one, or stray text. The prompt allows nothing
+anywhere after the final block. No fence the walk follows can come
+after that block, so the run is a fence inside a blockquote or
+behind a list marker, one indented as code, or stray text. The
+prompt allows nothing
 after the verdict block, and an answer written in one of those
 places must not fall back to the block before it.
 
