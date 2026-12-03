@@ -165,7 +165,6 @@ class VerdictBlockTest(unittest.TestCase):
             with self.subTest(shape=shape):
                 self.assertLessEqual(large, 8 * small)
 
-    @unittest.expectedFailure
     def test_html_looking_lines_take_linear_time(self) -> None:
         """Lines that may start an HTML block are read once, however many there are.
 

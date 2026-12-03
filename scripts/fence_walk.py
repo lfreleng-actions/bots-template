@@ -55,24 +55,45 @@ HTML_ENDS = (
 )
 
 
-def html_block_end(summary: str, tag: int, known_end: int) -> int:
-    """Where an HTML block that may start at ``tag`` has surely ended.
+class HtmlBlocks:
+    """How far the HTML blocks a summary may hold run, each search made once.
 
-    Never too early, which is the side the walk can afford to err on:
-    at the next blank line, or after the text that ends the block's
-    kind, whichever comes later. A line that could start a block may
-    start none, and then the answer is late and costs a refusal at
-    most. Past ``known_end`` the search starts there, so a run of such
-    lines is read once and never once each.
+    A line that may start a block asks where that block ends: at the
+    next blank line, or after the text that ends its kind, whichever
+    comes later. The lines arrive in order, so the place a search
+    matched answers for every later line before it. Keeping it means
+    no stretch of the summary is searched twice for the same thing,
+    however many such lines stand before one long blank line or one
+    distant ending.
     """
-    start = max(tag, known_end)
-    blank = BLANK_LINE_RE.search(summary, start)
-    end = blank.start() if blank else len(summary)
-    kind = HTML_KIND_RE.match(summary, tag)
-    if kind is not None and kind.lastindex is not None:
-        closer = HTML_ENDS[kind.lastindex - 1].search(summary, start)
-        end = max(end, closer.end() if closer else len(summary))
-    return end
+
+    def __init__(self, summary: str) -> None:
+        """Start with no block seen."""
+        self.summary = summary
+        self.end = 0
+        self.found: dict[re.Pattern[str], tuple[int, int]] = {}
+
+    def first(self, pattern: re.Pattern[str], at: int) -> tuple[int, int]:
+        """The span of the first match at or after ``at``; the summary's end if none."""
+        span = self.found.get(pattern)
+        if span is None or span[0] < at:
+            match = pattern.search(self.summary, at)
+            span = match.span() if match else (len(self.summary), len(self.summary))
+            self.found[pattern] = span
+        return span
+
+    def start(self, tag: int) -> None:
+        """Take in a line that may start a block at ``tag``.
+
+        ``end`` moves to where that block has surely ended, and never
+        back: a line that starts no block makes the answer late, which
+        costs a refusal at most.
+        """
+        end = self.first(BLANK_LINE_RE, tag)[0]
+        kind = HTML_KIND_RE.match(self.summary, tag)
+        if kind is not None and kind.lastindex is not None:
+            end = max(end, self.first(HTML_ENDS[kind.lastindex - 1], tag)[1])
+        self.end = max(self.end, end)
 
 
 def closes(opener: re.Match[str], fence: re.Match[str]) -> bool:
@@ -133,12 +154,12 @@ def final_json_block(summary: str) -> str | None:
     opener: re.Match[str] | None = None
     body: str | None = None
     tail = 0
-    html_end = 0
+    html = HtmlBlocks(summary)
     for fence in FENCE_RE.finditer(summary):
         if fence[2] is None:
-            if opener is None and html_end < len(summary):
-                html_end = html_block_end(summary, fence.end(1), html_end)
-        elif fence.start() < html_end:
+            if opener is None:
+                html.start(fence.end(1))
+        elif fence.start() < html.end:
             return None
         elif opener is None:
             opener, body = fence, None
