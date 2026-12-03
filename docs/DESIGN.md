@@ -782,6 +782,7 @@ scripts/preflight.py                     shared: run-time gate (§7.4)
 scripts/ledger.py                        shared: run-to-run memory (§7.5)
 scripts/prepare.py                       placeholder: selection
 scripts/apply.py                         placeholder: check and write
+scripts/fence_walk.py                    the final fenced block (§15.4)
 scripts/report.py                        placeholder: report and ledger
 tests/test_<module>.py                   offline unittest suite
 tests/test_workflow.py                   workflow contract tests (§13)

@@ -48,6 +48,7 @@ the same three placeholders and kept everything else.
 | `tools/copilot-cli/`                   | `package.json`, `package-lock.json` and `.npmrc` pinning the CLI                           | Keep; bump through the lockfile                                               |
 | `scripts/prepare.py`                   | Placeholder selection: writes `selection.json`, `matrix.json`, `selection-summary.md`      | Replace `select_targets`; keep the files and the entry shape                  |
 | `scripts/apply.py`                     | Placeholder verdict check and the one write                                                | Replace `perform_write` and extend `check_verdict`; keep `approvable=` output |
+| `scripts/fence_walk.py`                | Finds the summary's final fenced block for `apply.py`, as CommonMark would                 | Keep                                                                          |
 | `scripts/report.py`                    | Placeholder report and ledger writer                                                       | Extend `row_for` and `describe`                                               |
 | `scripts/bot_github.py`                | `gh` wrapper: REST, GraphQL, retries, typed field access                                   | Keep verbatim                                                                 |
 | `scripts/bot_evidence.py`              | Digest verification and the cap table for session files                                    | Keep verbatim; extend `SESSION_FILES` if a session must hand over more        |

@@ -29,6 +29,7 @@ first; every rule below follows from them.
 | `tools/copilot-cli/`                                       | **Keep**    | Bump the CLI by regenerating the lockfile in a reviewed pull request                                                                                  |
 | `scripts/prepare.py`                                       | **Replace** | `select_targets`; keep the arguments, the three output files and the five target keys                                                                 |
 | `scripts/apply.py`                                         | **Replace** | `perform_write` and the bot's corroboration in `check_verdict`; keep `approvable=true\|false` on stdout and the `check.json` and `result.json` shapes |
+| `scripts/fence_walk.py`                                    | **Keep**    | `final_json_block`, which `apply.py` reads the verdict from; it never takes a block's content for the verdict                                         |
 | `scripts/report.py`                                        | **Adapt**   | `row_for` and `describe` for the bot's columns; the ledger entries stay as `ledger.py` defines them                                                   |
 | `scripts/bot_github.py`                                    | **Keep**    | Shared, verbatim                                                                                                                                      |
 | `scripts/bot_evidence.py`                                  | **Keep**    | Shared, verbatim; a bot that needs another session file extends `SESSION_FILES` here and proposes the change to the template                          |
@@ -143,8 +144,8 @@ A bot that renames the verdict tokens changes `AGENT_VERDICTS` in
 `check` reads the final fenced block of the accepted summary, which
 must be `json`, refuses one about another target or one that reports
 an injection attempt, and prints `approvable=true` when the write
-mint may run. Keep `final_json_block`: it reads the untrusted summary
-in one pass, and an earlier block never stands in for a missing
+mint may run. Keep `final_json_block`, in `fence_walk.py`: it reads
+the untrusted summary in one pass, and an earlier block never stands in for a missing
 verdict, whether the answer that follows never closes, has another
 kind, or sits inside a blockquote, a list item or indented code. Nor
 does a block's content pass for the verdict: the walk follows each
