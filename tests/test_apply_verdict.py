@@ -109,6 +109,51 @@ class NestedAnswerTest(unittest.TestCase):
         text = "- ~~~text\n" + fenced(ANSWER)
         self.assertEqual(apply.verdict_block(text), block(verdict="needs-human"))
 
+    @unittest.expectedFailure
+    def test_an_example_inside_an_indented_fence_is_no_verdict(self) -> None:
+        """An indented opener starts a block, and a first-column fence inside is content."""
+        example = fenced(json.dumps(block()))
+        outers = (("```text", ""), ("~~~", "~~~\n"), ("````", "````\n"))
+        for indent in (" ", "  ", "   "):
+            for opener, closer in outers:
+                for name, earlier in (("alone", ""), ("after a block", EARLIER)):
+                    with self.subTest(indent=indent, opener=opener, placed=name):
+                        text = f"{earlier}{indent}{opener}\n{example}{closer}"
+                        self.assertIsNone(apply.verdict_block(text))
+
+    @unittest.expectedFailure
+    def test_an_opener_the_walk_could_miss_is_no_verdict(self) -> None:
+        """Each opens or keeps open a block in CommonMark, so what follows is content."""
+        example = fenced(json.dumps(block()))
+        shapes = {
+            "a line ended by a lone carriage return": "```text\rnot closed\n",
+            "a backtick in what would be the label": "```x`y\n```\n",
+            "a form feed after what would be the closer": "```text\nx\n```\x0c\n",
+        }
+        for shape, before in shapes.items():
+            for name, earlier in (("alone", ""), ("after a block", EARLIER)):
+                with self.subTest(shape=shape, placed=name):
+                    self.assertIsNone(apply.verdict_block(earlier + before + example))
+        with self.subTest(shape="a byte order mark before the first line's opener"):
+            self.assertIsNone(apply.verdict_block("\ufeff```text\n" + example))
+
+    def test_a_block_after_indented_code_still_reads(self) -> None:
+        """Four spaces make indented code, which opens no block to hold what follows."""
+        text = "    ```text\n" + fenced(ANSWER)
+        self.assertEqual(apply.verdict_block(text), block(verdict="needs-human"))
+
+    def test_a_block_after_a_closed_indented_block_still_reads(self) -> None:
+        """An indented block that closed leaves the final first-column block the verdict."""
+        text = " ```text\nan example\n ```\n\n" + fenced(ANSWER)
+        self.assertEqual(apply.verdict_block(text), block(verdict="needs-human"))
+
+    def test_an_indented_closing_fence_is_no_verdict(self) -> None:
+        """Both fence lines of the verdict start at the first column."""
+        for indent in (" ", "  ", "   "):
+            with self.subTest(indent=indent):
+                text = f"```json\n{ANSWER}\n{indent}```\n"
+                self.assertIsNone(apply.verdict_block(text))
+
     def test_a_fence_run_after_the_final_block_is_no_verdict(self) -> None:
         """Nothing follows the verdict block, least of all another fence run."""
         for tail in ("Write ```json before the answer.", "See ~~~ below."):
