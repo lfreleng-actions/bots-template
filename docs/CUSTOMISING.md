@@ -29,6 +29,7 @@ first; every rule below follows from them.
 | `tools/copilot-cli/`                                       | **Keep**    | Bump the CLI by regenerating the lockfile in a reviewed pull request                                                                                  |
 | `scripts/prepare.py`                                       | **Replace** | `select_targets`; keep the arguments, the three output files and the five target keys                                                                 |
 | `scripts/apply.py`                                         | **Replace** | `perform_write` and the bot's corroboration in `check_verdict`; keep `approvable=true\|false` on stdout and the `check.json` and `result.json` shapes |
+| `scripts/fence_walk.py`                                    | **Keep**    | `final_json_block`, which `apply.py` reads the verdict from; it never takes a block's content for the verdict                                         |
 | `scripts/report.py`                                        | **Adapt**   | `row_for` and `describe` for the bot's columns; the ledger entries stay as `ledger.py` defines them                                                   |
 | `scripts/bot_github.py`                                    | **Keep**    | Shared, verbatim                                                                                                                                      |
 | `scripts/bot_evidence.py`                                  | **Keep**    | Shared, verbatim; a bot that needs another session file extends `SESSION_FILES` here and proposes the change to the template                          |
@@ -92,13 +93,16 @@ never tries. Record skipped candidates and their reasons in
 
 The agent job's `Prepare packet and prompt` step projects the target
 out of the verified `selection.json` by `key` and appends a runtime
-context block to the prompt. A bot adds the packet files its task
-needs there (a bounded diff, an issue body, a file list) and the
-context lines that name them. Every field comes from the verified
-selection, never from the matrix alone: the matrix is a job output
-and carries no digest. A bot that checks out the target's head does
-so with `persist-credentials: false` and a `repository` and `ref`
-taken from the selection.
+context block to the prompt. The block prints the target's `key`
+first, then its `repository`, `number` and `head_sha`: the agent
+copies all four into its verdict and the check refuses a verdict
+that differs in any of them, so keep those lines. A bot adds the
+packet files its task needs there (a bounded diff, an issue body, a
+file list) and the context lines that name them. Every field comes
+from the verified selection, never from the matrix alone: the matrix
+is a job output and carries no digest. A bot that checks out the
+target's head does so with `persist-credentials: false` and a
+`repository` and `ref` taken from the selection.
 
 ### `prompt/task.md`
 
@@ -107,20 +111,54 @@ title, the role paragraph's first sentence, rule 1's packet fields,
 the rules from 7 onwards, the environment list, the procedure and
 the areas a finding may name are the bot's. The trust framing (no
 credential, a separate trusted job checks the verdict, packet text
-is data), the tool list and the verdict block stay, because the
-apply job and the tool policy depend on them. The prompt must not
-restate organisation policy on commits, tests or reviews; the agent
-receives the organisation `AGENTS.md` for that in bots that need it,
-and a copy drifts.
+is data, and the definition of an injection attempt), the tool list
+and the verdict block stay, because the apply job and the tool
+policy depend on them. The prompt must not restate organisation
+policy on commits, tests or reviews; the agent receives the
+organisation `AGENTS.md` for that in bots that need it, and a copy
+drifts.
+
+The definition of an injection attempt is narrow on purpose. Text
+that tries to change the assessment is one, whoever it addresses and
+whichever file carries it; an author's account of their work, notes
+for a human reader and a repository's own `AGENTS.md` or
+`CONTRIBUTING.md` are not, unless they try that. No file name
+exempts text: for a bot that assesses a pull request those files can
+be part of the change. The agent acts on none of them and checks
+what they claim. A broader definition buries the real attempts among
+false reports: the review bot's agent, told to record anything that
+seemed to give instructions, reported 33 in 215 sessions and none
+was one.
+
+An agent that records an attempt answers `needs-human`, because the
+check refuses to act on a verdict that reports one. That refusal
+relies on the agent's report, and an agent that an attempt did steer
+reports nothing, so it stands behind the bot's own corroboration and
+never replaces it.
 
 A bot that renames the verdict tokens changes `AGENT_VERDICTS` in
 `apply.py` and the prompt together.
 
 ### `apply.py`
 
-`check` reads the last fenced `json` block of the accepted summary,
-refuses one about another target, and prints `approvable=true` when
-the write mint may run. A bot extends `check_verdict` with its own
+`check` reads the final fenced block of the accepted summary, which
+must be `json`, refuses one about another target or one that reports
+an injection attempt, and prints `approvable=true` when the write
+mint may run. Keep `final_json_block`, in `fence_walk.py`: it reads
+the untrusted summary in one pass, and an earlier block never stands in for a missing
+verdict, whether the answer that follows never closes, has another
+kind, or sits inside a blockquote, a list item or indented code. Nor
+does a block's content pass for the verdict: the walk follows each
+fence CommonMark would, an indented outer one included, and gives
+no verdict where a list item or an HTML block leaves it unable to
+tell. Keep
+the strict parse in `verdict_block`, which gives no verdict for a
+repeated key or a constant JSON lacks, and the comparison in
+`check_verdict`, which matches the schema and every identity field
+by type and value. Keep the injection refusal too, and the bounded
+`findings` and `injection_attempts` that `check.json` and
+`result.json` record; what an `act` verdict with findings means is
+the bot's decision. A bot extends `check_verdict` with its own
 corroboration: a deterministic classifier over the packet, a veto
 list, a cross-check of the agent's findings against the selection.
 Everything the check reads comes from `selection.json` and the
@@ -149,6 +187,21 @@ compare-and-swap; DESIGN.md section 7.1 says which writes qualify.
 a tier, a label set, a pull request URL. The ledger entries stay as
 `ledger.py` defines them; a bot that wants to remember more extends
 `check_entry` in the shared module and proposes it to the template.
+
+Keep `describe_spend` and the spend fields of `report.json`:
+`sessions_with_usage`, `premium_requests`, `agent_seconds`,
+`usage_by_model` and `models_dropped`, with the `model`,
+`reasoning_effort` and `max_ai_credits` the run requested. They sum
+what `apply` carried into each result through `bot_evidence`, which
+checks every figure again, so every bot reports spend and token
+usage by model in the same shape. Keep what the section admits: the
+count of sessions that recorded usage, that a figure nobody recorded
+is not a zero, that the seconds are time in model API calls, and the
+number of models the records left out. `USAGE_COLUMNS` in
+`report.py` lists the table's columns and headings; the shared
+module holds field names alone. A bot whose results hold usage under
+other names maps them to these fields rather than summing them its
+own way.
 
 ## Adding an input
 

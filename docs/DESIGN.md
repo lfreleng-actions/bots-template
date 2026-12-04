@@ -277,7 +277,13 @@ The default model is `claude-opus-5.5`. The cron caller's dispatch
 form offers Claude Opus 5.5, Claude Fable 5.2, Claude Sonnet 5.5 and
 GPT-6 Astra as display names and maps each to the identifier the CLI
 accepts. The selection records the model, and `usage.json` supplies
-the session's cost figures, which a bot's report may sum.
+the session's spend and token usage by model. `apply` reads it
+through `bot_evidence.session_usage` into `check.json` and
+`result.json`, and the report sums it by model, so the organisation
+can compare what each model consumes after the session artifact
+expires. Beside those totals the report names the model, the
+reasoning effort and the AI credit cap the run requested (section
+15.7).
 
 ## 6. The Copilot CLI harness
 
@@ -299,7 +305,7 @@ The invocation:
   --no-auto-update --no-color`: no interaction, no instructions from
   the runner's home, no MCP servers, no self-update at run time.
 - `--share=artefacts/session-summary.md`: the session summary whose
-  last fenced `json` block is the verdict.
+  final fenced block, which must be `json`, is the verdict.
 - `--usage-output-file artefacts/usage.json` and
   `--log-dir=artefacts/copilot-logs`.
 - `COPILOT_HOME` under `$RUNNER_TEMP`, deleted afterwards along with
@@ -405,9 +411,9 @@ first.
 
 ### 7.2 `bot_evidence.py`
 
-Two parts: the `verify` command the workflow runs in every consumer
-job, and the cap table for what an untrusted session may hand to a
-trusted job.
+Three parts: the `verify` command the workflow runs in every
+consumer job, the cap table for what an untrusted session may hand
+to a trusted job, and the reader for the session's usage.
 
 `verify --directory DIR --expect NAME=SHA256 [--expect ...]` checks
 the exact bytes of each named file against the digest the trusted
@@ -421,6 +427,47 @@ file they open.
 
 A bot that needs more from its sessions extends `SESSION_FILES`;
 the trusted jobs read nothing else from a session.
+
+`session_usage` takes the parsed `usage.json`, as the pinned Copilot
+CLI writes it, and returns three fields: `premium_requests` from
+`totalPremiumRequestCost`, `agent_seconds` from `totalApiDurationMs`
+in whole seconds, rounded down, and `usage`: the session's
+`nano_aiu` and `last_call_input_tokens`, and for each model its
+`requests`, `premium_requests`, `input_tokens` (cache reads and
+writes included), `cache_read_tokens`, `cache_write_tokens`,
+`output_tokens`, `reasoning_tokens` and `nano_aiu`. `agent_seconds`
+keeps the name the review bot gave it. It measures the time spent in
+model API calls, not how long the session ran: a ten-minute session
+can report under a minute, and the report labels it API seconds.
+
+The file comes from the agent job, so every figure passes one check,
+`bounded_number`: a number that is not a boolean, from 0 to
+`MAX_FIGURE`, which is 2**53, the range in which a float counts
+every integer. A count must be whole as well: the reader stores it
+as an integer and leaves out one with a fraction, where rounding
+would invent a figure. It keeps a model whose name matches
+`^[a-z0-9.-]+$` within 100 characters and that carries at least one
+figure: at most eight, sorted by name. When a session used more,
+`models_dropped` counts the rest, so a reader knows the record
+understates. It leaves out a field that fails, and nothing raises.
+With no file, or one that is not a JSON object, all three fields are
+null; `usage` is null too when the file holds none of its figures.
+
+`usage_totals` and `spend_totals` sum result files by model and for
+the run, checking each figure again, since a result file is a claim
+too, and never carrying a total past the bound. `spend_totals` gives
+none for a figure no result carries, because a figure nobody
+recorded is not a zero. `recorded_usage` says whether a result
+carries any accepted figure, and `dropped_models` sums the models
+the records left out. The module holds field names and figures and
+no presentation: `USAGE_COUNTS` names a model's integer figures, and
+a report lists its own columns and headings.
+
+One reader in the shared module keeps the record the same in every
+bot, and gives one place to change when the CLI changes the file. A
+test reads a captured `usage.json` through it (`tests/fixtures`).
+That proves the reader against one real file; a key a later CLI
+renames shows when someone captures the file again, and not before.
 
 ### 7.3 `artifact_fetch.py`
 
@@ -735,6 +782,7 @@ scripts/preflight.py                     shared: run-time gate (§7.4)
 scripts/ledger.py                        shared: run-to-run memory (§7.5)
 scripts/prepare.py                       placeholder: selection
 scripts/apply.py                         placeholder: check and write
+scripts/fence_walk.py                    the final fenced block (§15.4)
 scripts/report.py                        placeholder: report and ledger
 tests/test_<module>.py                   offline unittest suite
 tests/test_workflow.py                   workflow contract tests (§13)
@@ -829,7 +877,7 @@ module rather than the file.
 
 ### 15.4 Agent verdict (agent to apply; untrusted)
 
-The last fenced `json` block of `session-summary.md`:
+The final fenced block of `session-summary.md`, which must be `json`:
 
 ```json
 {
@@ -845,13 +893,92 @@ The last fenced `json` block of `session-summary.md`:
 }
 ```
 
+The check walks the summary's fences once, pairing each opener with
+the next fence of the same character, at least as long, with nothing
+after it. The summary holds the whole session, the prompt's example
+block and every tool output among it, so the final block alone
+counts: when a fenced block of another kind follows the verdict, or
+the final fence never closes, there is no verdict, and an earlier
+`json` block never stands in for it.
+
+The walk has to agree with CommonMark on whether a block is open.
+Where the two differ, a block's content passes for a block, and an
+example reads as the verdict. So the walk follows a fence with
+up to three spaces of indentation, takes a backtick run with a
+backtick after it for no fence, lets spaces and tabs alone follow a
+closing fence, ends a line at a lone carriage return, and drops a
+leading byte order mark. An indented opener starts a block, so a
+first-column fence inside that block is its content and never a
+block of its own.
+
+The walk does not follow Markdown's containers, and where it would
+need them to tell, there is no verdict:
+
+- **A list item that may have ended.** An indented opener can sit in
+  a list item. A line indented less than the opener ends such an
+  item and the block with it, and what looks like the block's closer
+  then opens a new block. An indented block with such a line before
+  or at its closer gives no verdict.
+- **An HTML block.** It holds its lines as they are, so a fence in
+  one is no fence. A line that may start one, `<` and a letter, `/`,
+  `!` or `?`, opens a stretch that runs to the next blank line, or
+  past the text that ends its kind (`-->`, `?>`, `]]>`, `>`, or a
+  closing `pre`, `script`, `style` or `textarea` tag), whichever is
+  later. A fence inside that stretch gives no verdict. The stretch
+  errs long: a line that starts no HTML block costs a refusal at
+  most.
+- **The verdict's own fences.** Both start at the first column. An
+  indented block can be a list item's content, so the walk follows
+  it and never reads it as the verdict.
+
+Nor is there a verdict when a run of three backticks or tildes sits
+anywhere after the final block. No fence the walk follows can come
+after that block, so the run is a fence inside a blockquote or
+behind a list marker, one indented as code, or stray text. The
+prompt allows nothing after the verdict block, and an answer written
+in one of those places must not fall back to the block before it.
+
+Tool output cannot forge a final block for one reason: the CLI's
+exporter fences it with a run longer than any inside it. That is the
+exporter's behaviour, not the template's, and the fixture test over
+a captured session in `tests/fixtures` pins it as captured.
+
+The block is plain JSON. A key repeated at any depth gives no
+verdict, since a parser keeps the last value where a reader sees the
+first, and nor does a `NaN` or `Infinity`, which JSON lacks, or a
+number past a float's range such as `1e309`, which a parser reads as
+an infinity.
+
 `verdict` is `act` or `needs-human`. The placeholder check refuses a
-block whose `schema` is not 1, whose `repository`, `number` or
-`head_sha` differs from the trusted target, whose verdict token is
-unknown or whose `summary` is not a string. A bot renames the
-verdict tokens to its own vocabulary in `prompt/task.md` and
+block whose `schema` is not 1, whose `key`, `repository`, `number`
+or `head_sha` differs from the trusted target, whose verdict token
+is unknown, whose `summary` is not a string, or whose `findings` or
+`injection_attempts`, where present, is not a list. It compares the
+schema and the four identity fields by type as well as value, so
+`true` or `1.0` never stands for 1 and an absent `key` is a
+different one. The agent copies the four from the runtime context
+the packet step appends to the prompt, which prints `key` first.
+
+The check also refuses to act on a block that reports any injection
+attempt, with the reason `the agent reported an injection attempt`:
+the agent saw the packet try to steer it, and a human should see
+what it saw before the bot writes anything. The prompt says so: an
+agent that records an attempt chooses `needs-human`. A bot renames
+the verdict tokens to its own vocabulary in `prompt/task.md` and
 `AGENT_VERDICTS` together, and adds the fields its corroboration
 reads.
+
+An injection attempt is text that tries to change the assessment,
+whoever it addresses and whichever file carries it. Text addressed
+to someone else, a repository's `AGENTS.md` or `CONTRIBUTING.md`
+among it, is material the agent checks and does not record, but no
+file name exempts text: for a bot that assesses a pull request those
+files can be part of the change under assessment.
+
+The refusal depends on the agent reporting the attempt. An agent
+that an attempt did steer leaves the field empty, so the refusal is
+a second line behind the bot's own corroboration of the verdict
+(section 16), not a control on its own.
 
 ### 15.5 `check.json` (apply, offline; trusted)
 
@@ -863,6 +990,20 @@ reads.
              "number": 157, "head_sha": "<40 hex>"},
   "verdict": "needs-human",
   "summary": "bounded to 2000 characters",
+  "findings": [{"area": "other", "note": "..."}],
+  "injection_attempts": [],
+  "premium_requests": 1.0,
+  "agent_seconds": 31,
+  "usage": {
+    "nano_aiu": 51939650000,
+    "last_call_input_tokens": 30972,
+    "models": [
+      {"model": "gpt-6-astra", "requests": 7, "premium_requests": 1.0,
+       "input_tokens": 122814, "cache_read_tokens": 91824,
+       "cache_write_tokens": 30969, "output_tokens": 805,
+       "reasoning_tokens": 80, "nano_aiu": 51939650000}
+    ]
+  },
   "reasons": ["the session ended without a verdict block"]
 }
 ```
@@ -872,6 +1013,22 @@ said `act`; the step prints `approvable=true|false` as its output
 and the write mint runs on `true`, off dry-run, with a client id.
 `verdict` is `failed` when the fetch reported a missing or refused
 session and `needs-human` otherwise; `apply` promotes it.
+
+`findings` and `injection_attempts` record what the agent reported,
+bounded as the review bot bounds them: the first 20 entries of each,
+every string cut to 400 characters. A finding keeps its `area` and
+`note`; the check keeps an entry of another shape as its compact
+JSON, cut the same way, so a report the agent made in the wrong
+shape still reaches a human. Both are empty when there is no verdict
+block or the field is not a list.
+
+`premium_requests`, `agent_seconds` and `usage` are what
+`bot_evidence.session_usage` reads from the accepted `usage.json`
+(section 7.2). They are null when the session has no usage file,
+when the file is unreadable or not a JSON object, and when the fetch
+reported a failure; usage never stops the check. `agent_seconds` is
+time spent in model API calls, and `usage` carries `models_dropped`,
+a count, when the session used more than eight models.
 
 ### 15.6 `result.json` (apply, per target; trusted)
 
@@ -885,6 +1042,11 @@ session and `needs-human` otherwise; `apply` promotes it.
   "verdict": "would-do",
   "reasons": [],
   "summary": "...",
+  "findings": [],
+  "injection_attempts": [],
+  "premium_requests": 1.0,
+  "agent_seconds": 31,
+  "usage": {"models": [{"model": "gpt-6-astra", "requests": 7}]},
   "write_url": null,
   "dry_run": true,
   "run_attempt": 1,
@@ -895,9 +1057,13 @@ session and `needs-human` otherwise; `apply` promotes it.
 `verdict` is `would-do` on an approvable dry run, `done` when the
 live write returned a URL, `needs-human` when it did not or the check
 refused, and `failed` when the fetch failed or, through the
-workflow's fallback step, when apply did not complete. The fallback
-writes the same shape with `repo_name` added, so every selected
-target reaches the report.
+workflow's fallback step, when apply did not complete. `apply`
+carries `findings`, `injection_attempts` and the three usage fields
+on from `check.json`. The fallback writes the identity, verdict,
+reasons and run fields with `repo_name` added, so every selected
+target reaches the report; a reader treats a field the fallback
+leaves out as absent, and for usage absent means not recorded, never
+zero.
 
 ### 15.7 `report.json` and `report.md` (report; trusted)
 
@@ -906,12 +1072,26 @@ target reaches the report.
   "schema": 1,
   "run_id": 123456789,
   "dry_run": true,
+  "model": "claude-opus-5.5",
+  "reasoning_effort": null,
+  "max_ai_credits": null,
   "targets": [
     {"key": "repo-157", "repository": "lfreleng-actions/repo",
      "number": 157, "head_sha": "<40 hex>", "verdict": "would-do",
      "reasons": [], "write_url": null}
   ],
-  "recorded": 1
+  "recorded": 1,
+  "sessions_with_usage": 1,
+  "premium_requests": 1.0,
+  "agent_seconds": 31,
+  "usage_by_model": [
+    {"model": "gpt-6-astra", "sessions": 1, "requests": 7,
+     "premium_requests": 1.0, "input_tokens": 122814,
+     "cache_read_tokens": 91824, "cache_write_tokens": 30969,
+     "output_tokens": 805, "reasoning_tokens": 80,
+     "nano_aiu": 51939650000}
+  ],
+  "models_dropped": 0
 }
 ```
 
@@ -921,6 +1101,40 @@ and reasons; a bot's `row_for` and `describe` add the columns its
 results carry. `recorded` counts the entries this run added to the
 ledger.
 
+`model`, `reasoning_effort` and `max_ai_credits` are what the run
+requested, read from `selection.json`: the model, the CLI's
+reasoning effort level and the AI credit cap on a session. The
+report takes a string for the first two and an integer that is not a
+boolean for the cap, and writes null for anything else. A selection
+without the last two keys reads as the default effort and no cap.
+
+`sessions_with_usage` counts the results that carry any accepted
+usage figure, out of one session for each selected target.
+`premium_requests` and `agent_seconds` total the selected targets'
+results, and each is null when no result carries it: a run that lost
+its usage files did not run for free. `agent_seconds` is time spent
+in model API calls (section 7.2). `usage_by_model` sums the results'
+usage records by model, with the number of sessions that used each
+model, sorted by name; the name differs from a result's `usage`
+because that one is an object, one session's record, and this a
+list of totals. `models_dropped` sums the models the sessions'
+records left out past the eighth; above zero, the totals understate.
+
+The figures come from `bot_evidence`, which checks each again as it
+sums: a result file is a claim, so a figure that is absent or
+malformed, a model name outside the pattern, a model past the eighth
+in one result, or a figure that would carry a total past 2**53 adds
+nothing. A figure a model never reported totals 0.
+
+`report.md` renders these under a Spend heading. One line names the
+model, the reasoning effort (`default` when null) and the credit cap
+(`none` when null). The next reads `Usage recorded for n of m
+session(s).` Then come the totals, the seconds labelled API seconds,
+and a table of usage by model whose columns `report.py` lists
+itself. When no session recorded usage the section says so and
+prints no figure, and when the records left models out it gives
+their number.
+
 ## 16. What the template leaves to each bot
 
 - **Selection.** What a target is, how the scan finds it, which
@@ -928,8 +1142,13 @@ ledger.
   `select_targets` returns an empty list.
 - **The task.** Every `replace` marker in `prompt/task.md`: the
   bot's name, its rules, the packet fields, the procedure and the
-  areas its findings use. The trust framing, the tool list and the
-  verdict block stay.
+  areas its findings use. The trust framing stays: packet text is
+  data, and an injection attempt is text that tries to change the
+  assessment, whoever it addresses and whichever file carries it.
+  Text addressed to a human reader, or a repository's guidance for
+  its own contributors, that tries no such thing is material to
+  check. An agent that records an attempt answers `needs-human`. The
+  tool list and the verdict block stay too.
 - **Corroboration.** What the apply job checks before it believes
   an `act`: a deterministic classifier, a live re-read of the
   target, a veto list. The template checks shape and identity and
@@ -937,7 +1156,8 @@ ledger.
 - **The write.** `perform_write` and the permission the write mint
   grants. One write per target; the template makes none.
 - **The report columns**, the recorded verdicts, and any extra
-  session file a bot needs its agent to hand over.
+  session file a bot needs its agent to hand over. The Spend section
+  and its totals stay, summed by the shared module.
 - **Operational judgement**: the schedule, the rollout from dry-run
   to live, and how a wrong write is undone on that bot's targets.
 

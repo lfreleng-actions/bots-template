@@ -591,6 +591,7 @@ jobs:
           {
             cat bot-assets/prompt/task.md
             printf '\n## Runtime context\n\n'
+            printf -- '- key: `%s`\n' "$KEY"
             printf -- '- repository: `%s`\n' "$repository"
             printf -- '- number: `%s`\n' "$number"
             printf -- '- head_sha: `%s`\n' "$HEAD_SHA"

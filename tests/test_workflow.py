@@ -459,6 +459,14 @@ class AgentContracts(ReusableWorkflowCase):
         self.assertIn("cat bot-assets/prompt/task.md", packet["run"])
         self.assertIn("## Runtime context", packet["run"])
 
+    def test_runtime_context_names_the_key_first(self) -> None:
+        """The verdict copies ``key`` from the runtime context, so the block prints it."""
+        run = self.step("agent", "packet")["run"]
+        key_line = "printf -- '- key: `%s`\\n' \"$KEY\""
+        self.assertIn(key_line, run)
+        self.assertLess(run.index("## Runtime context"), run.index(key_line))
+        self.assertLess(run.index(key_line), run.index("'- repository: "))
+
     def test_agent_invocation_is_confined(self) -> None:
         """The session takes a model PAT alone and times out from the budget."""
         run = self.step("agent", "agent")
