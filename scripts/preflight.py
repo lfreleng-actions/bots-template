@@ -14,17 +14,21 @@ assets checkout, so a merged drift in the workflow, the bot
 configuration or the credentials fails the run closed instead of
 running with it.
 
-Four commands:
+Five commands:
 
-``workflow``   re-runs the workflow contract tests against the checked
-               out workflow files and audits them with zizmor
-``config``     checks ``config/bot.json`` and the credential shapes
-``identity``   checks the App that minted a token is the configured one
-``token``      checks a minted token cannot push to or administer a
-               repository the token is scoped to
+``workflow``         re-runs the workflow contract tests against the
+                     checked out workflow files and audits them with
+                     zizmor
+``config``           checks ``config/bot.json`` and the credential shapes
+``app-permissions``  checks the App key belongs to the configured App,
+                     which holds no grant ``config/bot.json`` disallows
+``identity``         checks the App that minted a token is the
+                     configured one
+``token``            checks a minted token cannot push to or administer
+                     a repository the token is scoped to
 
 Each prints what it checked, one line per check, and nothing else:
-no value a check read is ever echoed.
+no credential a check read is ever echoed.
 """
 
 from __future__ import annotations
@@ -40,6 +44,7 @@ import unittest
 from pathlib import Path
 from typing import Any, cast
 
+import bot_app
 import bot_github as github
 
 CLIENT_ID_RE = re.compile(r"^Iv[0-9A-Za-z]{18,}$")
@@ -52,15 +57,21 @@ SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 ALLOW_CONFIG_RE = re.compile(r"^@[0-9a-f]{40}$")
 MAX_CONFIG_BYTES = 64 * 1024
 ZIZMOR_TIMEOUT = 300
+# GitHub App permission names: lower-case words joined by underscores.
+PERMISSION_RE = re.compile(r"^[a-z]+(?:_[a-z]+)*$")
+# The levels GitHub grants an App permission at, lowest first.
+LEVELS = ("read", "write", "admin")
+CONFIG_KEYS = frozenset({"app_slug", "description", "allowed_permissions"})
 
 
 class Drift(Exception):
     """The boundary no longer holds; the run must not continue."""
 
 
-def say(check: str) -> None:
-    """Record one passed check."""
-    print(f"preflight: ok  {check}")
+def say(check: str, *, quiet: bool = False) -> None:
+    """Record one passed check, unless an earlier step already printed it."""
+    if not quiet:
+        print(f"preflight: ok  {check}")
 
 
 def load_config(path: Path) -> dict[str, Any]:
@@ -78,20 +89,31 @@ def load_config(path: Path) -> dict[str, Any]:
     return cast("dict[str, Any]", parsed)
 
 
-def check_config(path: Path) -> dict[str, Any]:
+def check_config(path: Path, *, quiet: bool = False) -> dict[str, Any]:
     """The bot configuration names one App slug and nothing unexpected."""
     config = load_config(path)
     slug = config.get("app_slug")
     if not isinstance(slug, str) or not SLUG_RE.fullmatch(slug):
         raise Drift("config: app_slug is not a lower-case slug")
-    unknown = set(config) - {"app_slug", "description"}
+    unknown = set(config) - CONFIG_KEYS
     if unknown:
         raise Drift(f"config: unexpected keys {sorted(unknown)}")
-    say(f"config names app slug {slug}")
+    allowed: Any = config.get("allowed_permissions", {})
+    if not isinstance(allowed, dict) or not all(
+        PERMISSION_RE.fullmatch(name) and level in LEVELS
+        for name, level in cast("dict[str, Any]", allowed).items()
+    ):
+        raise Drift(
+            "config: allowed_permissions does not map permission names "
+            f"to {', '.join(LEVELS)}"
+        )
+    say(f"config names app slug {slug}", quiet=quiet)
     return config
 
 
-def check_credentials(client_id: str, private_key: str, copilot_token: str) -> None:
+def check_credentials(
+    client_id: str, private_key: str, copilot_token: str, *, quiet: bool = False
+) -> None:
     """Each credential has the shape of the thing it claims to be.
 
     The private key is checked for PEM markers and a plausible length
@@ -109,7 +131,7 @@ def check_credentials(client_id: str, private_key: str, copilot_token: str) -> N
             raise Drift("credentials: BOT_APP_PRIVATE_KEY has an implausible length")
     if copilot_token and not copilot_token.startswith("github_pat_"):
         raise Drift("credentials: copilot_token is not a fine-grained PAT")
-    say("credential shapes")
+    say("credential shapes", quiet=quiet)
 
 
 def check_egress(policy: str, allow_config: str, allow_list: str) -> None:
@@ -182,6 +204,57 @@ def run_zizmor(root: Path) -> None:
     say("zizmor audit clean")
 
 
+def check_app_permissions(allowed: dict[str, str], grants: dict[str, Any]) -> None:
+    """The App holds only what the list names, each at its level or below.
+
+    An App holds its permissions on every installation at once. A
+    list of what it may hold catches what a list of what it may not
+    hold cannot: a grant nobody named, and a level that crept up.
+    """
+    beyond: list[str] = []
+    for name, held in sorted(grants.items()):
+        limit = allowed.get(name)
+        if limit and held in LEVELS and LEVELS.index(held) <= LEVELS.index(limit):
+            continue
+        beyond.append(f"{name}: {held}" + (f" (allowed {limit})" if limit else ""))
+    if beyond:
+        raise Drift(
+            "app-permissions: the App holds more than allowed_permissions "
+            f"allows: {', '.join(beyond)}; change the App's settings or the list"
+        )
+    say(f"App holds {len(grants)} permission(s), each within allowed_permissions")
+
+
+def run_app_permissions(config_path: Path) -> None:
+    """Read the App's record with a fresh JWT; refuse a stranger or an excess.
+
+    The ``config`` command ran first in the same job, so the checks
+    this repeats print nothing.
+    """
+    config = check_config(config_path, quiet=True)
+    if "allowed_permissions" not in config:
+        say("config lists no allowed permissions; the App's grants are unchecked")
+        return
+    client_id = os.environ.get("BOT_APP_CLIENT_ID", "")
+    private_key = os.environ.get("BOT_APP_PRIVATE_KEY", "")
+    if not client_id or not private_key:
+        raise Drift("app-permissions: needs the App's client id and private key")
+    check_credentials(client_id, private_key, "", quiet=True)
+    try:
+        record = bot_app.app_record(client_id, private_key)
+    except bot_app.AppError as exc:
+        raise Drift(f"app-permissions: {exc}") from None
+    slug, grants = record.get("slug"), record.get("permissions")
+    if slug != config["app_slug"]:
+        owner = f"App {slug}" if isinstance(slug, str) else "an App with no slug"
+        raise Drift(
+            f"app-permissions: the key belongs to {owner}, not {config['app_slug']}"
+        )
+    if not isinstance(grants, dict):
+        raise Drift("app-permissions: the App record carries no permissions")
+    check_app_permissions(config["allowed_permissions"], cast("dict[str, Any]", grants))
+
+
 def check_identity(expected_slug: str, minted_slug: str) -> None:
     """The App that minted the token is the one this pipeline is configured for.
 
@@ -233,6 +306,43 @@ def check_token_read_only(repository: str | None = None) -> None:
     say(f"token is read-only on {target}")
 
 
+def command_workflow(args: argparse.Namespace) -> None:
+    """``workflow``: the contract tests, then zizmor."""
+    run_contract_tests(args.root)
+    run_zizmor(args.root)
+
+
+def command_config(args: argparse.Namespace) -> None:
+    """``config``: the configuration, the credentials, egress and skew."""
+    check_config(args.config)
+    check_credentials(
+        os.environ.get("BOT_APP_CLIENT_ID", ""),
+        os.environ.get("BOT_APP_PRIVATE_KEY", ""),
+        os.environ.get("COPILOT_GITHUB_TOKEN", ""),
+    )
+    check_egress(
+        args.egress_policy,
+        args.egress_allow_config,
+        os.environ.get("CONNECTION_ALLOW_LIST", ""),
+    )
+    check_live_skew(args.dry_run, args.workflow_sha, args.assets_sha)
+
+
+def command_app_permissions(args: argparse.Namespace) -> None:
+    """``app-permissions``: the configured App holds only what is allowed."""
+    run_app_permissions(args.config)
+
+
+def command_identity(args: argparse.Namespace) -> None:
+    """``identity``: the minted slug is the configured one."""
+    check_identity(str(check_config(args.config)["app_slug"]), args.minted_slug)
+
+
+def command_token(args: argparse.Namespace) -> None:
+    """``token``: the minted token is read-only."""
+    check_token_read_only(args.repository)
+
+
 def main(argv: list[str] | None = None) -> None:
     """Run the requested checks; any drift exits non-zero."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -240,6 +350,7 @@ def main(argv: list[str] | None = None) -> None:
 
     workflow = commands.add_parser("workflow", help="contract tests and zizmor")
     workflow.add_argument("--root", type=Path, required=True)
+    workflow.set_defaults(handler=command_workflow)
 
     config = commands.add_parser("config", help="bot config, credentials, egress")
     config.add_argument("--config", type=Path, required=True)
@@ -248,36 +359,26 @@ def main(argv: list[str] | None = None) -> None:
     config.add_argument("--dry-run", action="store_true")
     config.add_argument("--workflow-sha", default="")
     config.add_argument("--assets-sha", default="")
+    config.set_defaults(handler=command_config)
+
+    permissions = commands.add_parser(
+        "app-permissions", help="the App is the configured one, within its list"
+    )
+    permissions.add_argument("--config", type=Path, required=True)
+    permissions.set_defaults(handler=command_app_permissions)
 
     identity = commands.add_parser("identity", help="minted app slug matches config")
     identity.add_argument("--config", type=Path, required=True)
     identity.add_argument("--minted-slug", required=True)
+    identity.set_defaults(handler=command_identity)
 
     token = commands.add_parser("token", help="minted token is read-only")
     token.add_argument("--repository", default=None)
+    token.set_defaults(handler=command_token)
 
     args = parser.parse_args(argv)
     try:
-        if args.command == "workflow":
-            run_contract_tests(args.root)
-            run_zizmor(args.root)
-        elif args.command == "config":
-            check_config(args.config)
-            check_credentials(
-                os.environ.get("BOT_APP_CLIENT_ID", ""),
-                os.environ.get("BOT_APP_PRIVATE_KEY", ""),
-                os.environ.get("COPILOT_GITHUB_TOKEN", ""),
-            )
-            check_egress(
-                args.egress_policy,
-                args.egress_allow_config,
-                os.environ.get("CONNECTION_ALLOW_LIST", ""),
-            )
-            check_live_skew(args.dry_run, args.workflow_sha, args.assets_sha)
-        elif args.command == "identity":
-            check_identity(str(check_config(args.config)["app_slug"]), args.minted_slug)
-        else:
-            check_token_read_only(args.repository)
+        args.handler(args)
     except Drift as exc:
         parser.exit(1, f"::error::preflight: {github.safe_message(exc)}\n")
     except (OSError, subprocess.SubprocessError, github.GitHubError) as exc:

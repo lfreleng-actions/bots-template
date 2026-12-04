@@ -17,14 +17,14 @@ first; every rule below follows from them.
 
 | Path                                                       | Action      | Notes                                                                                                                                                 |
 | ---------------------------------------------------------- | ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `.github/workflows/bot.yaml`                               | **Adapt**   | Rename; change the `bot-` artifact prefix; edit the four steps marked `Replace`; set the write mint's permission; add read grants to the read mint    |
+| `.github/workflows/bot.yaml`                               | **Adapt**   | Rename; change the `bot-` artifact prefix; edit the four steps marked `Replace`; set the mints' grants and list each in `config/bot.json`             |
 | `.github/workflows/bot-cron.yaml`                          | **Adapt**   | Rename; uncomment and set the schedule; add dispatch inputs and forward them; the header comment lists the steps                                      |
 | `.github/workflows/testing.yaml`                           | **Keep**    | Forward any new input the manual dry run should take; keep the pull request legs secretless                                                           |
 | `.github/workflows/documentation.yaml`                     | **Keep**    | Deploys `docs/` to Pages from `main`                                                                                                                  |
 | `.github/workflows/release*.yaml`                          | **Keep**    | Release drafter and tag release                                                                                                                       |
 | `.github/workflows/openssf-scorecard.yaml`                 | **Adapt**   | Scorecard badge; replace the `cron` slot, which belongs to the template, with a free one (lfreleng-actions/.github#277)                               |
 | `prompt/task.md`                                           | **Replace** | Fill every `replace` marker; keep the trust framing, the tool list and the verdict block                                                              |
-| `config/bot.json`                                          | **Replace** | The bot's App slug; `description` is optional and the gate refuses any other key                                                                      |
+| `config/bot.json`                                          | **Replace** | The App slug, and what the App may hold in `allowed_permissions`; `description` is optional and the gate refuses any other key                        |
 | `config/excluded-repos.txt`                                | **Adapt**   | The repositories the scan skips                                                                                                                       |
 | `tools/copilot-cli/`                                       | **Keep**    | Bump the CLI by regenerating the lockfile in a reviewed pull request                                                                                  |
 | `scripts/prepare.py`                                       | **Replace** | `select_targets`; keep the arguments, the three output files and the five target keys                                                                 |
@@ -36,6 +36,7 @@ first; every rule below follows from them.
 | `scripts/artifact_fetch.py`                                | **Keep**    | Shared, verbatim                                                                                                                                      |
 | `scripts/preflight.py`                                     | **Keep**    | Shared, verbatim; a further check is a new command (below)                                                                                            |
 | `scripts/ledger.py`                                        | **Keep**    | Shared, verbatim; `RECORDED_VERDICTS` is the one constant a bot edits                                                                                 |
+| `scripts/bot_app.py`                                       | **Keep**    | Shared, verbatim; `preflight.py app-permissions` reads the App's own record through it                                                                |
 | `tests/test_workflow.py`                                   | **Adapt**   | Update the facts that change with the bot (artifact prefix, write permission, inputs) and nothing else; see below                                     |
 | `tests/test_prepare.py`, `test_apply.py`, `test_report.py` | **Replace** | Tests for the bot's own selection, corroboration and report                                                                                           |
 | other `tests/test_*.py`                                    | **Keep**    | Cover the shared modules                                                                                                                              |
@@ -223,6 +224,21 @@ An input touches three files and one test:
    `test_input_defaults`, and to `CronContracts.test_dispatch_form`
    when the form grows.
 
+`reasoning_effort` and `max_ai_credits` are a worked example of all
+four steps: declared with empty defaults, checked in `Check inputs`,
+carried by `env:` to `prepare.py` and to the agent step, offered by
+both dispatch forms, and pinned in `InputContracts`,
+`CronContracts`, `TestingContracts` and `SessionTuningScriptTests`,
+which runs the real steps under bash. They show two further habits.
+A scheduled run has no form, so `bot-cron.yaml` falls back to a
+repository variable for each (`inputs.x || vars.BOT_X || ''`). The
+levels and the cap's bounds live once, as constants in `prepare.py`:
+the tests read them there and hold the `Check inputs` step to them,
+which keeps the step and the script from drifting apart. An input
+that reaches a command line as an optional flag builds an array, as
+the agent step's `tuning` does, so an empty value passes no argument
+at all.
+
 The pre-flight gate re-runs those tests at run time, so a bot that
 forgets step 4 fails its next scheduled run rather than its pull
 request alone.
@@ -245,8 +261,9 @@ keeps the provenance contract:
   step uses the token.
 - `MintProvenanceContracts` in the tests enumerates every
   `create-github-app-token` step; the new one must pass
-  `test_every_mint_owner_is_the_trusted_org_input` and the write
-  scope test, or the tests change together with the design.
+  `test_every_mint_owner_is_the_trusted_org_input`, the write
+  scope test and `test_no_mint_asks_for_more_than_the_config_allows`,
+  or the tests change together with the design.
 
 A mint in the agent job fails `test_agent_holds_no_app_key` and is
 never acceptable.
@@ -255,7 +272,7 @@ never acceptable.
 
 Every bot carries `preflight.py` verbatim, and it knows the shape
 every bot has in common. A bot that needs a further run-time check
-adds a command rather than editing the four that exist, so the
+adds a command rather than editing the ones that exist, so the
 shared file stays verbatim and the bot's addition is visible as
 such:
 
@@ -268,6 +285,22 @@ such:
 
 Propose a check with no bot-specific content to the template; the
 other bots then inherit it.
+
+The permissions the bot's App may hold need no new command:
+`allowed_permissions` in `config/bot.json` maps each one to its
+highest level (`read`, `write` or `admin`), under the name GitHub
+gives it in the App's record (`pull_requests`,
+`organization_administration` and so on). The `app-permissions`
+command then fails every run while the App holds a permission the
+list lacks, or one above its listed level.
+
+When a bot adds a `permission-*` grant to a mint, it adds the same
+permission and level to `allowed_permissions`: `permission-issues:
+'write'` in `bot.yaml` becomes `"issues": "write"` in the list.
+`MintProvenanceContracts` fails a mint that requests more than the
+list allows, and the App itself needs the grant in its settings.
+Removing a grant runs the other way: take it out of the mint and
+the list, then out of the App, which the gate refuses until then.
 
 ## Adding a configuration file
 

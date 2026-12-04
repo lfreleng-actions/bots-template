@@ -29,6 +29,23 @@ on:
         description: 'Copilot CLI model identifier'
         type: string
         default: 'claude-opus-5.5'
+      reasoning_effort:
+        description: >-
+          Copilot CLI reasoning effort for each session: none, minimal,
+          low, medium, high, xhigh or max; empty keeps the model's
+          default. Checked against the CLI's list alone: the levels a
+          model supports vary, and a model can still refuse an
+          accepted level in each session
+        type: string
+        default: ''
+      max_ai_credits:
+        description: >-
+          AI credits each session may spend, 30 to 100000; empty sets
+          no cap. A run starts up to max_targets sessions, so it can
+          spend max_targets times the cap, and max_targets 0 lifts
+          that limit
+        type: string
+        default: ''
       repositories:
         description: 'Repositories to scan; commas and/or spaces'
         type: string
@@ -187,6 +204,8 @@ jobs:
           MAX_RUNTIME: "${{ inputs.max_runtime_minutes }}"
           MAX_AGENTS: "${{ inputs.max_concurrent_agents }}"
           MODEL: "${{ inputs.model }}"
+          REASONING_EFFORT: "${{ inputs.reasoning_effort }}"
+          MAX_AI_CREDITS: "${{ inputs.max_ai_credits }}"
         run: |
           [[ "$MAX_TARGETS" =~ ^[0-9]+$ ]] || {
             echo '::error::max_targets must be a non-negative integer'
@@ -197,6 +216,24 @@ jobs:
             echo '::error::max_concurrent_agents must be 1-30'; exit 1; }
           [[ "$MODEL" =~ ^[a-z0-9.-]+$ ]] || {
             echo '::error::model must be a lower-case identifier'; exit 1; }
+          # The levels the CLI lists in --help; empty keeps the model's.
+          # A model can still refuse a level this accepts.
+          case "$REASONING_EFFORT" in
+            ''|none|minimal|low|medium|high|xhigh|max) ;;
+            *) echo '::error::reasoning_effort must be empty or a CLI level'
+               exit 1 ;;
+          esac
+          # The CLI refuses a cap below 30 credits. No session of the
+          # longest runtime allowed above comes near 100000, and a
+          # number above that is not a cap. The digit count is checked
+          # first: a long digit string would overflow the comparison.
+          if [ -n "$MAX_AI_CREDITS" ]; then
+            [[ "$MAX_AI_CREDITS" =~ ^[1-9][0-9]{1,5}$ ]] &&
+              [ "$MAX_AI_CREDITS" -ge 30 ] &&
+              [ "$MAX_AI_CREDITS" -le 100000 ] || {
+              echo '::error::max_ai_credits must be empty or 30-100000'
+              exit 1; }
+          fi
           # Expressions cannot add, so the job budget (session plus
           # toolchain setup and upload) is computed here.
           {
@@ -377,8 +414,26 @@ jobs:
             --workflow-sha "$JOB_WORKFLOW_SHA" \
             --assets-sha "$ASSETS_SHA" "${extra[@]}"
 
+      # An App holds its permissions on every installation at once, so
+      # this step reads the App's own record before any token exists.
+      # It fails unless the record's slug is the one config/bot.json
+      # names, which catches a mis-wired key before the first mint.
+      # It fails, too, while the App holds a permission that
+      # allowed_permissions in that file does not list, or holds one
+      # above its listed level. The JWT that reads the record lasts a
+      # minute; the step prints neither it nor the key.
+      - name: 'Pre-flight: App permissions'
+        if: inputs.github_app_client_id != ''
+        env:
+          BOT_APP_CLIENT_ID: "${{ inputs.github_app_client_id }}"
+          BOT_APP_PRIVATE_KEY: "${{ secrets.github_app_private_key }}"
+        run: |
+          python3 bot-assets/scripts/preflight.py app-permissions \
+            --config bot-assets/config/bot.json
+
       # Read-only. A bot that needs more reads adds permission-*: read
-      # grants here; nothing in this job may hold a write.
+      # grants here, and the same permissions to allowed_permissions
+      # in config/bot.json; nothing in this job may hold a write.
       - name: 'Mint read-only App token'
         id: app-token
         if: inputs.github_app_client_id != ''
@@ -425,6 +480,8 @@ jobs:
           GH_TOKEN: "${{ steps.app-token.outputs.token || github.token }}"
           ORG: "${{ inputs.org }}"
           MODEL: "${{ inputs.model }}"
+          REASONING_EFFORT: "${{ inputs.reasoning_effort }}"
+          MAX_AI_CREDITS: "${{ inputs.max_ai_credits }}"
           DRY_RUN: "${{ inputs.dry_run }}"
           REPOSITORIES: "${{ steps.repositories.outputs.csv }}"
           EXCLUDE_REPOS: "${{ steps.exclusions.outputs.csv }}"
@@ -435,6 +492,8 @@ jobs:
           python3 bot-assets/scripts/prepare.py \
             --org "$ORG" --output-dir artefacts \
             --model "$MODEL" \
+            --reasoning-effort "$REASONING_EFFORT" \
+            --max-ai-credits "$MAX_AI_CREDITS" \
             --ledger artefacts/ledger.json \
             --repositories "$REPOSITORIES" \
             --exclude-file bot-assets/config/excluded-repos.txt \
@@ -606,6 +665,8 @@ jobs:
           COPILOT_GITHUB_TOKEN: "${{ secrets.copilot_token }}"
           COPILOT_HOME: "${{ runner.temp }}/copilot"
           MODEL: "${{ inputs.model }}"
+          REASONING_EFFORT: "${{ inputs.reasoning_effort }}"
+          MAX_AI_CREDITS: "${{ inputs.max_ai_credits }}"
         run: |
           # The prefix rejects native/classic tokens, not extra PAT
           # grants. The caller must provision Copilot Requests only.
@@ -626,6 +687,14 @@ jobs:
           for cmd in cat jq grep head tail wc ls; do
             allow="$allow,shell($cmd),shell($cmd:*)"
           done
+          # The prepare job checked both; empty passes neither flag.
+          tuning=()
+          if [ -n "$REASONING_EFFORT" ]; then
+            tuning+=("--reasoning-effort=$REASONING_EFFORT")
+          fi
+          if [ -n "$MAX_AI_CREDITS" ]; then
+            tuning+=("--max-ai-credits=$MAX_AI_CREDITS")
+          fi
           copilot \
             --prompt="$prompt" \
             --model="$MODEL" \
@@ -637,7 +706,8 @@ jobs:
             --no-auto-update --no-color \
             --log-dir=artefacts/copilot-logs \
             --usage-output-file artefacts/usage.json \
-            --share=artefacts/session-summary.md
+            --share=artefacts/session-summary.md \
+            "${tuning[@]}"
 
       - name: 'Preserve session output'
         if: always() && steps.packet.outcome == 'success'
@@ -813,7 +883,8 @@ jobs:
       # the verdict. Replace the placeholder grant with the single
       # write permission the bot's action needs (for example
       # permission-pull-requests: 'write' or permission-issues:
-      # 'write'); everything else stays read.
+      # 'write'), and add it at that level to allowed_permissions in
+      # config/bot.json; everything else stays read.
       - name: 'Mint write token'
         id: write-token
         if: >-

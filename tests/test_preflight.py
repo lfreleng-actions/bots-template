@@ -23,6 +23,7 @@ github = import_module("bot_github")
 
 ROOT = Path(__file__).resolve().parents[1]
 CLIENT_ID = "Iv23liB4s8f6cI7i0oQB"
+SLUG = "lf-releng-code-review-bot"
 # Built from the module's own markers so the fixture never contains a
 # literal key header: a secret scanner would flag one, and the shape
 # check is all that reads it.
@@ -33,11 +34,16 @@ PEM = "\n".join(
 
 def write_config(directory: Path, **overrides: Any) -> Path:
     """A bot.json with the given overrides applied to a valid base."""
-    config: dict[str, Any] = {"app_slug": "lf-releng-code-review-bot"}
+    config: dict[str, Any] = {"app_slug": SLUG}
     config.update(overrides)
     path = directory / "bot.json"
     path.write_text(json.dumps(config), encoding="utf-8")
     return path
+
+
+def app_record(**grants: Any) -> dict[str, Any]:
+    """The record of the App ``write_config`` names, holding ``grants``."""
+    return {"slug": SLUG, "permissions": grants}
 
 
 class ConfigTest(unittest.TestCase):
@@ -69,6 +75,73 @@ class ConfigTest(unittest.TestCase):
         for name, path in cases:
             with self.subTest(name=name), self.assertRaises(preflight.Drift):
                 preflight.check_config(path)
+
+    def test_allowed_permissions_map_names_to_levels(self) -> None:
+        """Each permission maps to read, write or admin; none at all is valid."""
+        allowed = {"contents": "read", "pull_requests": "write", "members": "admin"}
+        with redirect_stdout(io.StringIO()):
+            listed = preflight.check_config(
+                write_config(self.root, allowed_permissions=allowed)
+            )
+            empty = preflight.check_config(
+                write_config(self.root, allowed_permissions={})
+            )
+        self.assertEqual(listed["allowed_permissions"], allowed)
+        self.assertEqual(empty["allowed_permissions"], {})
+
+    def test_malformed_allowed_permissions_are_drift(self) -> None:
+        """A misspelt name or level must fail: it would allow nothing it meant."""
+        with redirect_stdout(io.StringIO()):
+            preflight.check_config(
+                write_config(self.root, allowed_permissions={"contents": "read"})
+            )
+        values: tuple[Any, ...] = (
+            ["contents"],
+            "contents",
+            None,
+            {"Contents": "read"},
+            {"pull-requests": "write"},
+            {"contents2": "read"},
+            {"": "read"},
+            {"contents": "none"},
+            {"contents": "Read"},
+            {"contents": ""},
+            {"contents": 1},
+            {"contents": None},
+            {"contents": ["read"]},
+        )
+        for value in values:
+            with self.subTest(value=value), self.assertRaises(preflight.Drift):
+                preflight.check_config(
+                    write_config(self.root, allowed_permissions=value)
+                )
+
+    def test_forbidden_permissions_is_an_unexpected_key(self) -> None:
+        """The denylist is gone: a config still carrying it fails loudly."""
+        with (
+            redirect_stdout(io.StringIO()),
+            self.assertRaises(preflight.Drift) as caught,
+        ):
+            preflight.check_config(
+                write_config(self.root, forbidden_permissions=["administration"])
+            )
+        self.assertIn("unexpected keys", str(caught.exception))
+
+    def test_template_config_allows_what_its_mints_request(self) -> None:
+        """The template's App may hold what its two mints ask for, no more."""
+        with redirect_stdout(io.StringIO()):
+            config = preflight.check_config(ROOT / "config" / "bot.json")
+        self.assertEqual(
+            config["allowed_permissions"], {"contents": "read", "metadata": "read"}
+        )
+
+    def test_quiet_checks_print_nothing(self) -> None:
+        """A command that repeats an earlier step's checks repeats no line."""
+        out = io.StringIO()
+        with redirect_stdout(out):
+            preflight.check_config(write_config(self.root), quiet=True)
+            preflight.check_credentials(CLIENT_ID, PEM, "", quiet=True)
+        self.assertEqual(out.getvalue(), "")
 
 
 class CredentialTest(unittest.TestCase):
@@ -210,6 +283,68 @@ class IdentityAndTokenTest(unittest.TestCase):
                 preflight.check_token_read_only()
 
 
+class AllowListTest(unittest.TestCase):
+    """The App may hold only what the list names, at its level or below."""
+
+    def test_grants_within_the_list_pass(self) -> None:
+        """At or below the allowed level passes; a grant not held is fine."""
+        allowed = {"contents": "write", "metadata": "read", "members": "admin"}
+        out = io.StringIO()
+        with redirect_stdout(out):
+            preflight.check_app_permissions(
+                allowed, {"contents": "read", "metadata": "read"}
+            )
+        self.assertEqual(len(out.getvalue().splitlines()), 1)
+        self.assertIn("preflight: ok", out.getvalue())
+        self.assertIn("2 permission(s)", out.getvalue())
+
+    def test_every_grant_beyond_the_list_is_named(self) -> None:
+        """Unlisted, above its level, or at no known level: each is drift."""
+        allowed = {"contents": "read", "metadata": "read", "issues": "write"}
+        grants = {
+            "workflows": "write",
+            "organization_administration": "read",
+            "metadata": "read",
+            "issues": "sudo",
+            "contents": "write",
+        }
+        with self.assertRaises(preflight.Drift) as caught:
+            preflight.check_app_permissions(allowed, grants)
+        message = str(caught.exception)
+        offenders = (
+            "contents: write (allowed read)",
+            "issues: sudo (allowed write)",
+            "organization_administration: read",
+            "workflows: write",
+        )
+        places = [message.index(offender) for offender in offenders]
+        self.assertEqual(places, sorted(places))
+        self.assertNotIn("metadata", message)
+        self.assertIn("allowed_permissions", message)
+        self.assertIn("App's settings", message)
+
+    def test_level_that_is_no_string_is_drift(self) -> None:
+        """A record that states a level as anything but a string fails."""
+        for held in (None, True, ["read"], {"level": "read"}):
+            with (
+                self.subTest(held=held),
+                self.assertRaises(preflight.Drift) as caught,
+            ):
+                preflight.check_app_permissions(
+                    {"contents": "admin"}, {"contents": held}
+                )
+            self.assertIn("contents: ", str(caught.exception))
+
+    def test_empty_list_allows_nothing(self) -> None:
+        """An empty object is a list: the App may hold no permission at all."""
+        with (
+            redirect_stdout(io.StringIO()),
+            self.assertRaises(preflight.Drift) as caught,
+        ):
+            preflight.check_app_permissions({}, {"metadata": "read"})
+        self.assertIn("metadata: read", str(caught.exception))
+
+
 class WorkflowAuditTest(unittest.TestCase):
     """The checked-in workflows pass their own contracts and zizmor."""
 
@@ -270,6 +405,158 @@ class CliTest(unittest.TestCase):
         self.assertEqual(caught.exception.code, 1)
         self.assertIn("::error::preflight:", err.getvalue())
         self.assertNotIn("ghp_wrong", err.getvalue())
+
+    def run_app_permissions(
+        self, env: dict[str, str], record: Any, **config: Any
+    ) -> tuple[int | str | None, str, list[tuple[str, str]]]:
+        """Run app-permissions with the App record stubbed.
+
+        Return the exit code, everything printed, and the credentials
+        each read of the record was given. ``record`` is what the read
+        returns, or an exception it raises.
+        """
+        out = io.StringIO()
+        calls: list[tuple[str, str]] = []
+        code: int | str | None = 0
+
+        def read(client_id: str, private_key: str) -> Any:
+            calls.append((client_id, private_key))
+            if isinstance(record, Exception):
+                raise record
+            return record
+
+        with tempfile.TemporaryDirectory() as holder:
+            path = write_config(Path(holder), **config)
+            with (
+                patch.dict(preflight.os.environ, env, clear=True),
+                patch.object(preflight.bot_app, "app_record", side_effect=read),
+                redirect_stdout(out),
+                redirect_stderr(out),
+            ):
+                try:
+                    preflight.main(["app-permissions", "--config", str(path)])
+                except SystemExit as exc:
+                    code = exc.code
+        return code, out.getvalue(), calls
+
+    def test_app_permissions_command_fails_closed_without_permissions(self) -> None:
+        """A record whose permissions are absent or no object fails the run."""
+        env = {"BOT_APP_CLIENT_ID": CLIENT_ID, "BOT_APP_PRIVATE_KEY": PEM}
+        records: tuple[dict[str, Any], ...] = (
+            {"slug": SLUG},
+            {"slug": SLUG, "permissions": []},
+        )
+        for record in records:
+            with self.subTest(record=record):
+                code, output, _ = self.run_app_permissions(
+                    env, record, allowed_permissions={"metadata": "read"}
+                )
+                self.assertEqual(code, 1)
+                self.assertIn("carries no permissions", output)
+
+    def test_app_permissions_command_fails_closed_on_a_failed_read(self) -> None:
+        """A record that cannot be read fails the run, naming no secret."""
+        env = {"BOT_APP_CLIENT_ID": CLIENT_ID, "BOT_APP_PRIVATE_KEY": PEM}
+        code, output, _ = self.run_app_permissions(
+            env,
+            preflight.bot_app.AppError("GET /app answered HTTP 401"),
+            allowed_permissions={"metadata": "read"},
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("::error::preflight:", output)
+        self.assertIn("HTTP 401", output)
+        self.assertNotIn("MIIEpAIBAAKCAQEA", output)
+
+    def test_app_permissions_command_needs_both_credentials(self) -> None:
+        """Without a client id and a key there is no record to read."""
+        for env in (
+            {"BOT_APP_PRIVATE_KEY": PEM},
+            {"BOT_APP_CLIENT_ID": CLIENT_ID},
+        ):
+            with self.subTest(env=sorted(env)):
+                code, output, calls = self.run_app_permissions(
+                    env, app_record(), allowed_permissions={"metadata": "read"}
+                )
+                self.assertEqual(code, 1)
+                self.assertIn("::error::preflight:", output)
+                self.assertEqual(calls, [])
+
+    def test_app_permissions_command_refuses_a_grant_beyond_the_list(self) -> None:
+        """Exit one naming the grant and its level; the key is never printed."""
+        env = {"BOT_APP_CLIENT_ID": CLIENT_ID, "BOT_APP_PRIVATE_KEY": PEM}
+        code, output, calls = self.run_app_permissions(
+            env,
+            app_record(contents="read", workflows="write"),
+            allowed_permissions={"contents": "read"},
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("::error::preflight:", output)
+        self.assertIn("workflows: write", output)
+        self.assertEqual(calls, [(CLIENT_ID, PEM)])
+        for secret in (PEM, "MIIEpAIBAAKCAQEA", CLIENT_ID):
+            self.assertNotIn(secret, output)
+
+    def test_app_permissions_command_passes_with_one_line(self) -> None:
+        """A pass prints the count once; the config step's lines do not repeat."""
+        env = {"BOT_APP_CLIENT_ID": CLIENT_ID, "BOT_APP_PRIVATE_KEY": PEM}
+        code, output, calls = self.run_app_permissions(
+            env,
+            app_record(metadata="read"),
+            allowed_permissions={"contents": "read", "metadata": "read"},
+        )
+        self.assertEqual(code, 0)
+        (line,) = output.splitlines()
+        self.assertTrue(line.startswith("preflight: ok"))
+        self.assertIn("1 permission(s)", line)
+        self.assertEqual(len(calls), 1)
+
+    def test_app_permissions_command_refuses_another_apps_key(self) -> None:
+        """A record whose slug is not the configured one fails before a mint."""
+        env = {"BOT_APP_CLIENT_ID": CLIENT_ID, "BOT_APP_PRIVATE_KEY": PEM}
+        records: tuple[dict[str, Any], ...] = (
+            {"slug": "another-bot", "permissions": {}},
+            {"slug": None, "permissions": {}},
+            {"permissions": {}},
+        )
+        for record in records:
+            with self.subTest(record=record):
+                code, output, calls = self.run_app_permissions(
+                    env, record, allowed_permissions={"metadata": "read"}
+                )
+                self.assertEqual(code, 1)
+                self.assertIn("::error::preflight:", output)
+                self.assertIn("app-permissions: the key belongs to", output)
+                self.assertIn(SLUG, output)
+                self.assertEqual(len(calls), 1)
+
+    def test_app_permissions_command_without_a_list_checks_nothing(self) -> None:
+        """No list: one line saying so, no request, and no key needed."""
+        code, output, calls = self.run_app_permissions(
+            {}, app_record(administration="write")
+        )
+        self.assertEqual(code, 0)
+        (line,) = output.splitlines()
+        self.assertTrue(line.startswith("preflight: ok"))
+        self.assertIn("unchecked", line)
+        self.assertEqual(calls, [])
+
+    def test_app_permissions_command_with_an_empty_list_reads_the_record(
+        self,
+    ) -> None:
+        """An empty list is still a list: it needs the key and allows nothing."""
+        env = {"BOT_APP_CLIENT_ID": CLIENT_ID, "BOT_APP_PRIVATE_KEY": PEM}
+        code, output, calls = self.run_app_permissions(
+            env, app_record(metadata="read"), allowed_permissions={}
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("metadata: read", output)
+        self.assertEqual(len(calls), 1)
+        code, output, calls = self.run_app_permissions(
+            {}, app_record(), allowed_permissions={}
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("client id and private key", output)
+        self.assertEqual(calls, [])
 
 
 if __name__ == "__main__":
