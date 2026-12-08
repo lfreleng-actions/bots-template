@@ -21,17 +21,23 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
+from importlib import import_module
 from pathlib import Path
 from typing import Any, ClassVar, cast
 
 import yaml  # pyright: ignore[reportMissingModuleSource]
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+prepare = import_module("prepare")
+
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github" / "workflows"
 REUSABLE = WORKFLOWS / "bot.yaml"
 CRON = WORKFLOWS / "bot-cron.yaml"
 TESTING = WORKFLOWS / "testing.yaml"
+CONFIG = Path(__file__).resolve().parents[1] / "config" / "bot.json"
 
 # PyYAML reads the bare `on:` key as boolean true.
 TRIGGERS = True
@@ -48,6 +54,7 @@ REUSABLE_CALL = "$/.github/workflows/bot.yaml"
 TRUSTED_JOBS = ("prepare", "apply", "report")
 CALLER_PERMISSIONS = {"contents": "read", "actions": "read"}
 PREFLIGHT = "Pre-flight: workflow contracts and audit"
+APP_PERMISSIONS = "Pre-flight: App permissions"
 # The prepare job's uv steps, which the planted-workspace job runs verbatim.
 UV_STEPS = ("Set up uv", "Install Python", "Install zizmor", PREFLIGHT)
 # setup-uv's own "uv python find" must not reach any interpreter the
@@ -76,6 +83,13 @@ SETUP_UV_STEPS = 5
 COMMIT_PIN = re.compile(r"^[^@\s]+@[0-9a-f]{40}$")
 SECRET_REFERENCE = re.compile(r"secrets\.[A-Za-z0-9_]+")
 ALLOW_CONFIG = re.compile(r"^@[0-9a-f]{40}$")
+# The levels a GitHub App permission is granted at, lowest first.
+GRANT_LEVELS = ("read", "write", "admin")
+TUNING_INPUTS = ("reasoning_effort", "max_ai_credits")
+TUNING_ENV = {
+    "REASONING_EFFORT": "${{ inputs.reasoning_effort }}",
+    "MAX_AI_CREDITS": "${{ inputs.max_ai_credits }}",
+}
 
 
 def squash(text: str) -> str:
@@ -109,10 +123,33 @@ def load_jobs(path: Path) -> dict[str, dict[str, Any]]:
     return cast(dict[str, dict[str, Any]], loaded["jobs"])
 
 
+def bash_five() -> str:
+    """A Bash 5, as ubuntu-latest runs steps with, or skip the case."""
+    bash = shutil.which("bash")
+    if bash is None:
+        raise unittest.SkipTest("running a step needs Bash 5+")
+    result = subprocess.run(
+        [bash, "--version"], capture_output=True, text=True, check=True, timeout=5
+    )
+    version = re.search(r"version (\d+)", result.stdout)
+    if version is None or int(version[1]) < 5:
+        raise unittest.SkipTest("Bash 5+ is required to match ubuntu-latest")
+    return bash
+
+
 def runnable(step: dict[str, Any]) -> dict[str, Any]:
     """Keep the keys that decide what a step does, dropping its name and id."""
     keys = ("uses", "with", "env", "shell", "working-directory", "run")
     return {key: step.get(key) for key in keys}
+
+
+def selection_admits(credits: str) -> bool:
+    """Whether ``prepare.py`` accepts a credit cap the workflow passed it."""
+    try:
+        prepare.session_tuning("", credits)
+    except ValueError:
+        return False
+    return True
 
 
 class WorkflowCase(unittest.TestCase):
@@ -277,6 +314,48 @@ class PrepareContracts(ReusableWorkflowCase):
         self.assertEqual(env["COPILOT_GITHUB_TOKEN"], "${{ secrets.copilot_token }}")
         self.assertEqual(env["ASSETS_SHA"], "${{ steps.pinned.outputs.sha }}")
 
+    def test_app_permissions_gate_runs_before_the_read_mint(self) -> None:
+        """The App's own grants are checked after the config and before a mint."""
+        order = [
+            self.position("prepare", "Pre-flight: configuration and credentials"),
+            self.position("prepare", APP_PERMISSIONS),
+            self.position("prepare", "app-token"),
+        ]
+        self.assertEqual(order, sorted(order))
+        gate = self.step("prepare", APP_PERMISSIONS)
+        self.assertEqual(gate["if"], "inputs.github_app_client_id != ''")
+        run = flatten(gate["run"])
+        self.assertIn(
+            "python3 bot-assets/scripts/preflight.py app-permissions"
+            " --config bot-assets/config/bot.json",
+            run,
+        )
+        self.assertNotIn("${{", run)
+
+    def test_app_permissions_gate_holds_the_key_in_its_env_alone(self) -> None:
+        """The key reaches the gate through env, and only the expected steps."""
+        gate = self.step("prepare", APP_PERMISSIONS)
+        self.assertEqual(
+            gate["env"],
+            {
+                "BOT_APP_CLIENT_ID": "${{ inputs.github_app_client_id }}",
+                "BOT_APP_PRIVATE_KEY": "${{ secrets.github_app_private_key }}",
+            },
+        )
+        holders = {
+            str(step.get("name"))
+            for step in self.steps("prepare")
+            if "secrets.github_app_private_key" in dumped(step)
+        }
+        self.assertEqual(
+            holders,
+            {
+                "Pre-flight: configuration and credentials",
+                APP_PERMISSIONS,
+                "Mint read-only App token",
+            },
+        )
+
     def test_zizmor_is_pinned(self) -> None:
         """The audit tool installs at one exact version."""
         run = self.step("prepare", "Install zizmor")["run"]
@@ -400,6 +479,31 @@ class MintProvenanceContracts(ReusableWorkflowCase):
         """The write token covers the matrix entry's repository and no other."""
         mint = self.action("apply", APP_TOKEN)
         self.assertEqual(mint["with"]["repositories"], "${{ matrix.repo_name }}")
+
+    def test_no_mint_asks_for_more_than_the_config_allows(self) -> None:
+        """Each permission a mint requests is in allowed_permissions, within its level.
+
+        The gate holds the App to that list, so a mint that asks for
+        more would fail at run time; this fails the pull request first.
+        """
+        config = cast(dict[str, Any], json.loads(CONFIG.read_text(encoding="utf-8")))
+        if "allowed_permissions" not in config:
+            self.skipTest("config/bot.json lists no allowed permissions")
+        allowed = cast(dict[str, str], config["allowed_permissions"])
+        requested = [
+            (job, str(key).removeprefix("permission-").replace("-", "_"), str(level))
+            for job in self.jobs
+            for mint in self.actions(job, APP_TOKEN)
+            for key, level in mint["with"].items()
+            if str(key).startswith("permission-")
+        ]
+        self.assertTrue(requested)
+        for job, name, level in requested:
+            with self.subTest(job=job, permission=name):
+                self.assertIn(name, allowed)
+                self.assertLessEqual(
+                    GRANT_LEVELS.index(level), GRANT_LEVELS.index(allowed[name])
+                )
 
 
 class AgentContracts(ReusableWorkflowCase):
@@ -631,6 +735,8 @@ class InputContracts(ReusableWorkflowCase):
                 "org",
                 "dry_run",
                 "model",
+                "reasoning_effort",
+                "max_ai_credits",
                 "repositories",
                 "exclude_repos",
                 "max_targets",
@@ -667,6 +773,39 @@ class InputContracts(ReusableWorkflowCase):
         self.assertEqual(inputs["max_targets"]["default"], "20")
         self.assertEqual(inputs["assets_ref"]["default"], "")
 
+    def test_session_tuning_inputs_default_to_nothing(self) -> None:
+        """Both are strings, and empty passes neither flag."""
+        inputs = self.triggers["workflow_call"]["inputs"]
+        for name in TUNING_INPUTS:
+            with self.subTest(input=name):
+                self.assertEqual(inputs[name]["type"], "string")
+                self.assertEqual(inputs[name]["default"], "")
+
+    def test_session_tuning_travels_by_env_alone(self) -> None:
+        """Check inputs, the selection and the session read env, not expressions."""
+        for job, identity in (
+            ("prepare", "budget"),
+            ("prepare", "Prepare evidence"),
+            ("agent", "agent"),
+        ):
+            step = self.step(job, identity)
+            with self.subTest(step=identity):
+                for name, value in TUNING_ENV.items():
+                    self.assertEqual(step["env"][name], value)
+                self.assertNotIn("inputs.reasoning_effort", step["run"])
+                self.assertNotIn("inputs.max_ai_credits", step["run"])
+        selection = flatten(self.step("prepare", "Prepare evidence")["run"])
+        self.assertIn('--reasoning-effort "$REASONING_EFFORT"', selection)
+        self.assertIn('--max-ai-credits "$MAX_AI_CREDITS"', selection)
+
+    def test_check_inputs_lists_the_levels_the_selection_knows(self) -> None:
+        """The step's case arm is ``prepare``'s level list, plus empty."""
+        run = str(self.step("prepare", "budget")["run"])
+        arm = re.search(r'case "\$REASONING_EFFORT" in\s+(\S+)\) ;;', run)
+        self.assertIsNotNone(arm)
+        levels = arm[1].split("|") if arm else []
+        self.assertEqual(levels, ["''", *prepare.REASONING_EFFORTS])
+
 
 class CronContracts(WorkflowCase):
     """The scheduled and dispatched caller."""
@@ -687,7 +826,15 @@ class CronContracts(WorkflowCase):
         """The form offers the operator the template's tunables."""
         inputs = self.triggers["workflow_dispatch"]["inputs"]
         self.assertEqual(
-            set(inputs), {"dry_run", "model", "repositories", "max_targets"}
+            set(inputs),
+            {
+                "dry_run",
+                "model",
+                "reasoning_effort",
+                "max_ai_credits",
+                "repositories",
+                "max_targets",
+            },
         )
         self.assertTrue(inputs["dry_run"]["default"])
         self.assertEqual(inputs["model"]["default"], "Claude Opus 5.5")
@@ -700,6 +847,26 @@ class CronContracts(WorkflowCase):
             self.assertIn(f"'{name}') id='", run)
         self.assertEqual(
             self.jobs["bot"]["with"]["model"], "${{ needs.options.outputs.model }}"
+        )
+
+    def test_dispatch_offers_session_tuning(self) -> None:
+        """The form offers both as strings, empty by default."""
+        inputs = self.triggers["workflow_dispatch"]["inputs"]
+        for name in TUNING_INPUTS:
+            with self.subTest(input=name):
+                self.assertEqual(inputs[name]["type"], "string")
+                self.assertEqual(inputs[name]["default"], "")
+
+    def test_scheduled_run_takes_session_tuning_from_variables(self) -> None:
+        """A dispatch value wins; a schedule falls back to a repository variable."""
+        forwarded = self.jobs["bot"]["with"]
+        self.assertEqual(
+            forwarded["reasoning_effort"],
+            "${{ inputs.reasoning_effort || vars.BOT_REASONING_EFFORT || '' }}",
+        )
+        self.assertEqual(
+            forwarded["max_ai_credits"],
+            "${{ inputs.max_ai_credits || vars.BOT_MAX_AI_CREDITS || '' }}",
         )
 
     def test_caller_forwards_credentials_and_pins_assets(self) -> None:
@@ -774,6 +941,18 @@ class TestingContracts(WorkflowCase):
             dry["with"]["repositories"], "${{ inputs.repositories || '' }}"
         )
         self.assertEqual(dry["with"]["max_targets"], "${{ inputs.max_targets || '2' }}")
+
+    def test_manual_dry_run_forwards_session_tuning(self) -> None:
+        """The manual dry run takes both; the secretless legs take neither."""
+        inputs = self.triggers["workflow_dispatch"]["inputs"]
+        for name in TUNING_INPUTS:
+            with self.subTest(input=name):
+                self.assertEqual(inputs[name]["default"], "")
+                self.assertEqual(
+                    self.jobs["dry-run"]["with"][name],
+                    f"${{{{ inputs.{name} || '' }}}}",
+                )
+                self.assertNotIn(name, self.jobs["plumbing"]["with"])
 
     def test_regression_runs_the_locked_unittest_suite(self) -> None:
         """The offline suite runs from the lockfile with read-only permissions."""
@@ -938,16 +1117,7 @@ class InstallPythonScriptTests(ReusableWorkflowCase):
     @classmethod
     def setUpClass(cls) -> None:
         """Find a Bash 5, as ubuntu-latest runs the step with, or skip."""
-        bash = shutil.which("bash")
-        if bash is None:
-            raise unittest.SkipTest("the Install Python step needs Bash 5+")
-        result = subprocess.run(
-            [bash, "--version"], capture_output=True, text=True, check=True, timeout=5
-        )
-        version = re.search(r"version (\d+)", result.stdout)
-        if version is None or int(version[1]) < 5:
-            raise unittest.SkipTest("Bash 5+ is required to match ubuntu-latest")
-        cls.bash = bash
+        cls.bash = bash_five()
 
     def setUp(self) -> None:
         """Give each run its own scratch directory and output file."""
@@ -1023,6 +1193,166 @@ class InstallPythonScriptTests(ReusableWorkflowCase):
         self.assertFalse(
             self.output.exists() and self.output.read_text(encoding="utf-8")
         )
+
+
+class SessionTuningScriptTests(ReusableWorkflowCase):
+    """Run the real Check inputs and agent steps for the tuning inputs."""
+
+    bash: ClassVar[str]
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        """Find a Bash 5, as ubuntu-latest runs the steps with, or skip."""
+        cls.bash = bash_five()
+
+    def setUp(self) -> None:
+        """Give each run its own scratch directory."""
+        super().setUp()
+        temporary = tempfile.TemporaryDirectory(prefix="bot-workflow-")
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+
+    def run_step(
+        self, job: str, identity: str, env: dict[str, str]
+    ) -> subprocess.CompletedProcess[str]:
+        """Run a step's script as Actions runs it, in the scratch directory."""
+        return subprocess.run(
+            [
+                self.bash,
+                "--noprofile",
+                "--norc",
+                "-eo",
+                "pipefail",
+                "-c",
+                self.step(job, identity)["run"],
+            ],
+            cwd=self.root,
+            env={
+                "PATH": os.defpath,
+                "GITHUB_OUTPUT": str(self.root / "github-output"),
+                **env,
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10,
+        )
+
+    def check_inputs(self, effort: str, credits: str) -> int:
+        """The Check inputs step's exit status for one pair of values."""
+        env = {
+            "MAX_TARGETS": "20",
+            "MAX_RUNTIME": "20",
+            "MAX_AGENTS": "5",
+            "MODEL": "claude-opus-5.5",
+            "REASONING_EFFORT": effort,
+            "MAX_AI_CREDITS": credits,
+        }
+        return self.run_step("prepare", "budget", env).returncode
+
+    def test_check_inputs_refuses_anything_but_a_level_or_a_count(self) -> None:
+        """Empty or a level ``prepare`` lists; empty or a whole number of credits."""
+        for effort in ("", *prepare.REASONING_EFFORTS):
+            with self.subTest(effort=effort):
+                self.assertEqual(self.check_inputs(effort, ""), 0)
+        for credits in ("", "40", "250"):
+            with self.subTest(credits=credits):
+                self.assertEqual(self.check_inputs("", credits), 0)
+        for effort in ("High", "extreme", " low", "low ", "low,high"):
+            with self.subTest(bad_effort=effort):
+                self.assertNotEqual(self.check_inputs(effort, ""), 0)
+        for credits in ("0", "-1", "01", "1.5", " 5", "5 ", "ten"):
+            with self.subTest(bad_credits=credits):
+                self.assertNotEqual(self.check_inputs("", credits), 0)
+
+    def test_credit_cap_has_the_same_bounds_in_the_step_and_the_selection(
+        self,
+    ) -> None:
+        """Check inputs and ``prepare.py`` admit one range, the one prepare states."""
+        low, high = prepare.MIN_AI_CREDITS, prepare.MAX_AI_CREDITS
+        cases = (
+            (str(low - 1), False),
+            (str(low), True),
+            (str(high), True),
+            (str(high + 1), False),
+            ("999999999999", False),
+            ("9" * 40, False),
+        )
+        for credits, admitted in cases:
+            with self.subTest(credits=credits):
+                self.assertEqual(self.check_inputs("", credits) == 0, admitted)
+                self.assertEqual(selection_admits(credits), admitted)
+
+    def run_agent(self, effort: str, credits: str) -> list[str]:
+        """The arguments the agent step passes to a stub copilot."""
+        stub = self.root / "bin"
+        stub.mkdir()
+        log = self.root / "copilot-args"
+        (stub / "copilot").write_text(
+            f"#!/bin/sh\nfor arg in \"$@\"; do printf '%s\\n' \"$arg\"; done > '{log}'\n",
+            encoding="utf-8",
+        )
+        (stub / "copilot").chmod(0o755)
+        (self.root / "artefacts").mkdir()
+        (self.root / "artefacts" / "prompt.md").write_text("task\n", encoding="utf-8")
+        result = self.run_step(
+            "agent",
+            "agent",
+            {
+                "PATH": f"{stub}:{os.defpath}",
+                "COPILOT_GITHUB_TOKEN": "github_pat_stub",
+                "COPILOT_HOME": str(self.root / "copilot-home"),
+                "MODEL": "claude-opus-5.5",
+                "REASONING_EFFORT": effort,
+                "MAX_AI_CREDITS": credits,
+            },
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return log.read_text(encoding="utf-8").splitlines()
+
+    def test_empty_inputs_pass_neither_flag(self) -> None:
+        """The defaults leave the session as it was."""
+        args = self.run_agent("", "")
+        self.assertIn("--model=claude-opus-5.5", args)
+        self.assertFalse(
+            [a for a in args if a.startswith(("--reasoning-effort", "--max-ai"))]
+        )
+        self.assertNotIn("", args)
+
+    def test_each_set_input_passes_its_flag(self) -> None:
+        """A level and a cap reach the CLI as one argument each."""
+        args = self.run_agent("high", "40")
+        self.assertIn("--reasoning-effort=high", args)
+        self.assertIn("--max-ai-credits=40", args)
+
+    def test_one_input_alone_passes_its_flag_alone(self) -> None:
+        """Setting the cap without a level adds the cap and nothing else."""
+        args = self.run_agent("", "40")
+        self.assertIn("--max-ai-credits=40", args)
+        self.assertFalse([a for a in args if a.startswith("--reasoning-effort")])
+        self.assertNotIn("", args)
+
+
+class TuningDescriptionContracts(unittest.TestCase):
+    """What each form tells an operator about the cap matches the check."""
+
+    def test_every_cap_description_states_the_bounds_and_the_fan_out(self) -> None:
+        """The range comes from ``prepare``; a run spends it once per target."""
+        bounds = (str(prepare.MIN_AI_CREDITS), str(prepare.MAX_AI_CREDITS))
+        for path, trigger in (
+            (REUSABLE, "workflow_call"),
+            (CRON, "workflow_dispatch"),
+            (TESTING, "workflow_dispatch"),
+        ):
+            loaded = cast(
+                dict[str | bool, Any], yaml.safe_load(path.read_text(encoding="utf-8"))
+            )
+            inputs = loaded[TRIGGERS][trigger]["inputs"]
+            description = squash(str(inputs["max_ai_credits"]["description"]))
+            with self.subTest(workflow=path.name):
+                for bound in bounds:
+                    self.assertIn(bound, description)
+                self.assertIn("max_targets", description)
 
 
 if __name__ == "__main__":

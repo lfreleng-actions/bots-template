@@ -184,6 +184,8 @@ before any `create-github-app-token` step, and fails the run closed.
 | Before the read mint | `zizmor --persona auditor` on the checked-out workflows: zero findings                           | Expression injection, `pull_request_target`, cache poisoning, anything the contract tests do not name                                                                                                         |
 | Before the read mint | `config/bot.json` is a small object naming one lower-case slug                                   | A config edit that points identity checks at a different App                                                                                                                                                  |
 | Before the read mint | Credential shapes: client id pattern, PEM markers and plausible key length, `github_pat_` prefix | The wrong secret under the right name; values are never printed                                                                                                                                               |
+| Before the read mint | `GET /app` with a one-minute JWT: the record's slug equals `config/bot.json`                     | Another App's private key wired into this workflow, before any token exists                                                                                                                                   |
+| Before the read mint | The same record: the App holds nothing beyond `allowed_permissions`, by name and by level        | A grant nobody listed, or a level raised from read to write, on an App that holds it on every installation at once                                                                                            |
 | Before the read mint | Block mode has a commit-pinned allow-list coordinate and a loaded list                           | An allow-list absent without an error, or pinned to a moving branch                                                                                                                                           |
 | Before the read mint | A live run's `assets_sha` equals `job.workflow_sha`                                              | A reviewed workflow executing unreviewed scripts through `assets_ref`                                                                                                                                         |
 | After the read mint  | The `app-slug` the mint returns equals `config/bot.json`                                         | Another App's private key wired into this workflow                                                                                                                                                            |
@@ -197,17 +199,23 @@ uv-managed Python from `releases.astral.sh` (pinned and hash-checked
 by uv) that every later uv call takes by absolute path, so nothing in
 the job's environment can choose the interpreter, and a `zizmor`
 install from PyPI; the allow-list already carries both hosts.
-Everything it checks is a file already on the runner or a value the
-workflow already holds; it introduces nothing new to trust. A run it
-fails is a run that must not proceed, and the error annotation names
-the check without quoting what the check read.
+Most of what it checks is a file already on the runner or a value
+the workflow already holds. The App's own record is neither, and
+reading it widens what the gate trusts in two ways. The gate hands
+the App's private key to `/usr/bin/openssl`, named by path rather
+than found on `PATH`, to sign a JWT that lapses after a minute. It
+then makes its first network call, to `api.github.com`, the host the
+mint that follows also calls. The `python3` that runs the step still
+comes from `PATH`, as it does for the `config` command. A run the
+gate fails is a run that must not proceed, and the error annotation
+names the check without quoting a credential it read.
 
 The gate is not where policy lives. It verifies that the workflow
 still has the shape the design and tests describe; the design and
 tests remain the place to change that shape. `preflight.py` knows
 the shape every bot shares and nothing of what any one bot does; a
 bot that needs a further check adds a command rather than editing
-the four that exist (see [Customising](CUSTOMISING.md)).
+the ones that exist (see [Customising](CUSTOMISING.md)).
 
 ## 5. Credentials
 
@@ -223,9 +231,36 @@ narrow as that bot. Never widen one bot's App for another; create a
 new App.
 
 The slug lives in `config/bot.json`, a small object with `app_slug`
-and an optional `description`; the pre-flight gate refuses a token
-minted by any other App, twice per target: after the read mint and
-before the write.
+and an optional `description`; the pre-flight gate refuses a key or
+a token that belongs to any other App: once before the read mint,
+from the App's own record, then after the read mint and before the
+write, from the slug each mint returns.
+
+The same file may carry `allowed_permissions`, an object that maps
+each GitHub App permission the App may hold to the highest level it
+may hold it at: `read`, `write` or `admin`. An App holds its
+permissions on every installation at once, and a grant reaches every
+repository the App can see until someone removes it in the App's
+settings. Before the read mint the gate reads the App's own record
+and fails the run while the App holds a permission the object does
+not list, or holds one above its listed level, naming each. A list
+of what the App may hold catches what a list of what it must not
+hold cannot: a grant nobody thought to name, a grant GitHub adds
+later, and `contents: read` becoming `write`. A listed permission
+the App does not hold is no fault. An empty object allows nothing;
+without the key the gate leaves the App's grants unchecked and says
+as much in the log.
+
+The same read compares the record's `slug` with `app_slug`, which
+catches a key that belongs to another App before the first mint
+rather than after it.
+
+The template lists `contents: read` and `metadata: read`, which is
+what its two mints request. A contract test fails any mint that
+requests a permission the list lacks, or a level above the listed
+one, and the gate re-runs that test. A bot that adds a
+`permission-*` grant to a mint adds the same permission and level
+to the list.
 
 The calling workflow names the credentials by role, never by App or
 repository: `vars.BOT_APP_CLIENT_ID` and `secrets.BOT_APP_PRIVATE_KEY`.
@@ -308,6 +343,41 @@ The invocation:
   final fenced block, which must be `json`, is the verdict.
 - `--usage-output-file artefacts/usage.json` and
   `--log-dir=artefacts/copilot-logs`.
+- `--reasoning-effort=<level>` and `--max-ai-credits=<credits>`,
+  each when its input holds a value. Both inputs default to empty,
+  which passes neither flag and leaves the session at the model's
+  default effort with no credit cap. The prepare job refuses any
+  value but empty or a level the CLI lists, and empty or a whole
+  number from 30 to 100000, before any token mint; the values reach
+  the session through `env:`, never an expression in `run:`. The
+  level check knows the CLI's list and nothing of the model: which
+  levels each model accepts remains unverified, and a model can
+  still refuse an accepted level, in each session. The cap's lower
+  bound comes from the CLI, which refuses less at start with
+  `Invalid value for --max-ai-credits: "1". Use at least 30 AI credits.`,
+  exits 1 and writes neither a session summary nor a usage file.
+  The upper bound comes from scale: no session of the longest
+  runtime the workflow allows comes near 100000, and a larger
+  number is not a cap. The cap applies to each session. A run fans
+  out to `max_targets` sessions and can spend `max_targets` times
+  the cap, and `max_targets: 0` lifts that ceiling too. The rest of
+  this item records what a session did at a cap of 30 under the
+  agent step's flags, observed with `@github/copilot` 1.0.115 on
+  3 December 2026. One AI credit is 1,000,000,000 of `totalNanoAiu`
+  in `usage.json`: 6,816,380,000 nano AIU showed as 6.82 credits.
+  Near the cap the CLI tells the session its spend and what comes
+  next ("Session limits: 27.86/30 AI credits used. If this session
+  continues, the next model call is final", with tools off for that
+  call), then allows one final model call without tools. That call
+  overshot the cap: the session ended at 36.31 of 30. The CLI then
+  exits 0 and writes both files: `session-summary.md` ends with a
+  "Session limit reached" warning after the final message, and
+  `usage.json` still reports `aiCreditsStatus` as `complete`. The
+  apply job reads a capped session's verdict as it reads any other,
+  including one the session wrote on that final call, without
+  tools. The template does not detect a capped session. A bot whose
+  write must not rest on one compares the session's usage with the
+  cap that `selection.json` records (§15.1).
 - `COPILOT_HOME` under `$RUNNER_TEMP`, deleted afterwards along with
   the CLI's spilled tool-output files in the temp directory. That
   cleanup is hygiene on a single-use VM, not secure erasure, and it
@@ -333,7 +403,7 @@ resurrecting the removed code.
 
 ## 7. Shared modules
 
-Five modules are the template's contribution to every bot. Each bot
+Six modules are the template's contribution to every bot. Each bot
 carries them verbatim; a defect or an improvement lands here first
 and propagates. A bot never patches its own copy alone.
 
@@ -499,13 +569,26 @@ a job failure.
 
 ### 7.4 `preflight.py`
 
-The run-time checks of section 4, as four commands: `workflow`
+The run-time checks of section 4, as five commands: `workflow`
 (contract tests and zizmor from the pinned checkout), `config`
 (`config/bot.json`, credential shapes, egress coordinate, live
-assets skew), `identity` (the minted slug) and `token` (a read token
-cannot push). Each prints one line per check and nothing else; no
-value a check read is ever echoed. The workflow calls them under the
-template's credential names, which the contract tests pin.
+assets skew), `app-permissions` (the App's own record against
+`app_slug` and `allowed_permissions`), `identity` (the minted slug)
+and `token` (a read token cannot push). Each prints one line per
+check and nothing else; no credential a check read is ever echoed.
+The workflow calls them under the template's credential names,
+which the contract tests pin.
+
+`app-permissions` reads the App's own record through `bot_app.py`
+(§7.6). A failed read, a record whose `slug` is not the configured
+one, or a record without `permissions` fails the run. So does a
+permission the App holds that `allowed_permissions` does not list,
+or holds above its listed level; the message names each as
+`name: held`, with the allowed level where the list has one. A
+configuration without the key makes no request and needs no
+credential. The command runs straight after `config` in the same
+job, and prints one line of its own rather than repeating that
+command's.
 
 ### 7.5 `ledger.py`
 
@@ -516,6 +599,41 @@ profile, and writes an empty ledger when no run has published.
 `load_ledger`, `merge`, `already_assessed` and `record` are the
 functions a bot's `prepare.py` and `report.py` call. `RECORDED_VERDICTS`
 is the one constant a bot edits.
+
+### 7.6 `bot_app.py`
+
+Authentication as the App itself rather than as one installation,
+which the App's own record (`GET /app`) requires. `app_record` takes
+the client id and the private key and returns that record: a bounded
+JSON object carrying the App's `slug` and the permissions it holds on
+every installation. The caller checks the fields it reads.
+
+The module signs a JWT with RS256 through `/usr/bin/openssl`, a
+fixed path and never a `PATH` lookup, since that binary receives the
+key. The key goes in on standard input, and never reaches a file or
+a command line. The module reads the key as the token action does,
+so the gate never refuses a key the mint would take: it trims
+surrounding whitespace, then restores the newlines of a key stored
+on one line with each written as `\n`.
+The module backdates the JWT by 60 seconds for clock
+drift, and the JWT lapses a minute after the module makes it.
+
+The request goes through the standard library rather than `gh`,
+which would need the JWT as a command-line argument to send it under
+the `Bearer` scheme. The module refuses every redirect, because
+`urllib` would re-send the `Authorization` header to wherever a 3xx
+pointed: a 3xx fails the read instead. It closes a refused response
+before reporting it.
+
+The module tries a transient failure once more after
+`RETRY_DELAY_SECONDS`: a status in `bot_github.TRANSIENT`, a timeout
+or a connection that gave no usable reply. It signs a JWT for that
+attempt, since the JWT and the request's timeout both last a minute
+and a retry after a timeout could not reuse the first one. It never
+retries a redirect, a 4xx or a reply that cannot be a record. Every
+failure raises `AppError`, an `openssl` that hangs or cannot start
+included, and its message names neither the key, the JWT nor
+anything `openssl` printed.
 
 ## 8. The ledger
 
@@ -588,6 +706,8 @@ through that repository's own review.
 | `org`                                  | string  | required                         | Target owner; live runs require an organisation App                    |
 | `dry_run`                              | boolean | `true`                           | Run the agent and the checks; write nothing                            |
 | `model`                                | string  | `claude-opus-5.5`                | Copilot CLI model identifier, lower-case                               |
+| `reasoning_effort`                     | string  | `''`                             | CLI reasoning effort per session; empty keeps the model's default      |
+| `max_ai_credits`                       | string  | `''`                             | AI credits per session at most, 30 to 100000; empty sets no cap        |
 | `repositories`                         | string  | `''`                             | Repositories to scan; commas and/or spaces; empty scans the owner      |
 | `exclude_repos`                        | string  | `''`                             | Repositories to skip; commas and/or spaces; overrides the bundled list |
 | `max_targets`                          | string  | `'20'`                           | Targets to hand to the agent at most; `0` lifts the cap                |
@@ -614,9 +734,14 @@ through that repository's own review.
 
 <!-- markdownlint-enable MD013 -->
 
-The prepare job validates every numeric input against its range and
-the model against `^[a-z0-9.-]+$` before anything else runs. The
-`repositories` and `exclude_repos` lists go to
+The prepare job validates every numeric input against its range,
+the model against `^[a-z0-9.-]+$`, `reasoning_effort` against the
+CLI's levels and `max_ai_credits` as a whole number from 30 to
+100000, each allowed empty, before anything else runs. `prepare.py`
+checks both again and holds the levels and the bounds as constants;
+the tests read those constants and hold the step's `case` arm and
+its bounds to them. The `repositories` and
+`exclude_repos` lists go to
 [`list-splitter-action`](https://github.com/lfreleng-actions/list-splitter-action),
 which splits each on commas and whitespace, drops repeats without
 regard to case, and refuses anything but a bare repository name of
@@ -630,15 +755,22 @@ the tests (see [Customising](CUSTOMISING.md)).
 ### 10.2 Scheduled caller (`bot-cron.yaml`)
 
 Dispatch inputs `dry_run`, `model` (a display-name choice the
-`options` job maps to an identifier), `repositories` and
-`max_targets`. The `schedule:` block ships commented out, with a
-weekday 07:00 UTC example; a workflow needs one live trigger and the
-dispatch form is it until the bot earns a schedule. Scheduled runs
-stay dry-run until the rollout clears them; a manual dispatch takes
-the operator's choice. The caller passes `org` as
-`github.repository_owner`, so a fork's scheduled runs stay inside the
-fork, and pins `assets_repository` and `assets_ref` to its own
-commit. Disabling the workflow in the Actions UI is the kill switch.
+`options` job maps to an identifier), `reasoning_effort`,
+`max_ai_credits`, `repositories` and `max_targets`. A scheduled run
+has no form, and takes the two tuning values from the repository
+variables `BOT_REASONING_EFFORT` and `BOT_MAX_AI_CREDITS`: the
+caller forwards the dispatch value, else the variable, else empty,
+and the reusable workflow checks whichever arrives. The cap is per
+session, so a scheduled run can spend `max_targets` times
+`BOT_MAX_AI_CREDITS`. The `schedule:` block ships
+commented out, with a weekday 07:00 UTC example; a workflow needs
+one live trigger and the dispatch form is it until the bot earns a
+schedule. Scheduled runs stay dry-run until the rollout clears them;
+a manual dispatch takes the operator's choice. The caller passes
+`org` as `github.repository_owner`, so a fork's scheduled runs stay
+inside the fork, and pins `assets_repository` and `assets_ref` to
+its own commit. Disabling the workflow in the Actions UI is the kill
+switch.
 
 ### 10.3 Testing caller (`testing.yaml`)
 
@@ -654,8 +786,11 @@ does, so a pull request also proves the trusted jobs' egress.
 
 The full agent session, dry-run with read access alone, runs from
 `workflow_dispatch` instead: a maintainer triggers it against a
-chosen ref with `repositories` and `max_targets`, and it holds the
-model credential alone. The same workflow runs the offline suite
+chosen ref with `repositories`, `max_targets`, `reasoning_effort` and
+`max_ai_credits`, and it holds the model credential alone. It takes
+the two tuning values from its form and never from the repository
+variables. The secretless legs take neither tuning input. The same
+workflow runs the offline suite
 under `uv run --locked` and builds the documentation with
 `mkdocs build --strict`.
 
@@ -745,13 +880,13 @@ assets.
 | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Top level       | Default `permissions: {}`; concurrency separates dry runs from live runs; every action pinned to a commit; every checkout drops credentials; `harden-runner` leads every job                                                                                                                                                               |
 | Prepare         | Live runs require the App; the read token holds no write; the gate runs after pinning and before the read mint under the template credential names; zizmor at a fixed version; the ledger comes from the native token before selection; `skip_agent` and an empty selection stop the sessions; the full provenance set reaches the outputs |
-| Mint provenance | Every mint's `owner` is the trusted `org` input; the write mint's scope is one recorded repository                                                                                                                                                                                                                                         |
+| Mint provenance | Every mint's `owner` is the trusted `org` input; the write mint's scope is one recorded repository; no mint requests a permission, or a level, beyond `allowed_permissions`                                                                                                                                                                |
 | Agent           | No App key; read permissions alone; budget and fan-out come from prepare; evidence arrives by ID and passes verification before use; the prompt comes from the pinned assets; the CLI invocation carries the allow and deny lists; the session artifact name stays stable per key; cleanup never gates apply                               |
 | Apply           | Runs for every entry after the agent; evidence passes verification before the session fetch; the write mint runs on the live path alone; every entry uploads a typed result                                                                                                                                                                |
 | Report          | Gathers namespaced results; the ledger artifact has a fixed name and long retention                                                                                                                                                                                                                                                        |
 | Inputs          | The declared inputs, secrets and defaults                                                                                                                                                                                                                                                                                                  |
 | List inputs     | The splitter reads each list as bare repository names of `org`, offline and without a token, before the read mint; the mint's scope and the selection's lists come from its outputs, and no other step reads the raw inputs                                                                                                                |
-| Cron caller     | Dispatch stays dry-run unless the operator says otherwise; the form; display names map to identifiers; credentials forwarded and assets pinned; dry dispatches outside the live group; steps pinned                                                                                                                                        |
+| Cron caller     | Dispatch stays dry-run unless the operator says otherwise; the form; display names map to identifiers; session tuning comes from the form, else the repository variables; credentials forwarded and assets pinned; dry dispatches outside the live group; steps pinned                                                                     |
 | Testing caller  | Plumbing is secretless selection of the PR head; the manual dry run holds the model credential alone; regression runs the locked suite; steps pinned                                                                                                                                                                                       |
 
 <!-- markdownlint-enable MD013 -->
@@ -772,7 +907,7 @@ no credential; the `prek` hook runs it on every commit.
                                          regression, docs build
 .github/workflows/documentation.yaml     mkdocs to GitHub Pages
 prompt/task.md                           agent task, with replace markers
-config/bot.json                          the App slug the gate checks
+config/bot.json                          App slug and allowed grants (§5.1)
 config/excluded-repos.txt                repositories the scan skips
 tools/copilot-cli/                       pinned CLI lockfile
 scripts/bot_github.py                    shared: gh wrapper (§7.1)
@@ -780,6 +915,7 @@ scripts/bot_evidence.py                  shared: digests, caps (§7.2)
 scripts/artifact_fetch.py                shared: bounded fetch (§7.3)
 scripts/preflight.py                     shared: run-time gate (§7.4)
 scripts/ledger.py                        shared: run-to-run memory (§7.5)
+scripts/bot_app.py                       shared: App authentication (§7.6)
 scripts/prepare.py                       placeholder: selection
 scripts/apply.py                         placeholder: check and write
 scripts/fence_walk.py                    the final fenced block (§15.4)
@@ -816,6 +952,8 @@ shared modules rely on.
   "org": "lfreleng-actions",
   "dry_run": true,
   "model": "claude-opus-5.5",
+  "reasoning_effort": null,
+  "max_ai_credits": null,
   "targets": [
     {
       "key": "repo-157",
@@ -835,7 +973,13 @@ name that scopes the write mint; `number` is the issue or pull
 request; `head_sha` is the commit the agent looked at. A bot adds
 whatever its packet and its offline check need to each target, and
 top-level fields such as skip counts; the agent's packet step
-projects one target out of this file by `key`.
+projects one target out of this file by `key`. `reasoning_effort`
+is the CLI level the run requested for its sessions, and
+`max_ai_credits` the cap it requested, as an integer; each is `null`
+when the run set none. Neither says what a session used or spent:
+a model may refuse the level, and `usage.json` holds the spend.
+`schema` stays 1 with these two keys, because every reader ignores
+keys it does not know. The run report reads both.
 
 ### 15.2 `matrix.json` (prepare to workflow)
 

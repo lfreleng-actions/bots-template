@@ -1,4 +1,5 @@
 {
   "app_slug": "replace-me-bot",
-  "description": "The GitHub App slug this bot runs as. The pre-flight gate refuses a token minted by any App but this slug, so a mis-wired key fails before a session starts. Replace the placeholder with the bot's App slug."
+  "allowed_permissions": {"contents": "read", "metadata": "read"},
+  "description": "app_slug is the GitHub App this bot runs as: the pre-flight gate refuses a key or a token that belongs to any other App. allowed_permissions holds every permission the App may hold, with its highest level."
 }
