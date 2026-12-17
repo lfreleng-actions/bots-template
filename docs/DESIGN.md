@@ -311,7 +311,23 @@ report as rows whose reason names a missing session.
 The default model is `claude-opus-5.5`. The cron caller's dispatch
 form offers Claude Opus 5.5, Claude Fable 5.2, Claude Sonnet 5.5 and
 GPT-6 Astra as display names and maps each to the identifier the CLI
-accepts. The selection records the model, and `usage.json` supplies
+accepts.
+
+`config/models.json` is the one list of those models: each entry's
+display name and identifier, in the order a form offers them.
+`tests/test_models.py` holds every workflow in the repository to it:
+a `model` choice offers every listed name, in that order and no
+other, and defaults to one of them; a reusable workflow's `model`
+default is a listed identifier; every `case` on `$MODEL` names each
+listed model on a live arm; and every `case` statement mapping a name
+to an identifier, or an identifier back to a name, maps the listed
+pairs and no others. The test reads whole statements as the shell
+runs them, so a commented-out arm counts as missing. Section 7's
+rule covers both files, so every bot offers the same models; a bot
+chooses its own default from the list. A model change lands here
+first, then propagates.
+
+The selection records the model, and `usage.json` supplies
 the session's spend and token usage by model. `apply` reads it
 through `bot_evidence.session_usage` into `check.json` and
 `result.json`, and the report sums it by model, so the organisation
@@ -892,7 +908,10 @@ assets.
 <!-- markdownlint-enable MD013 -->
 
 Change these tests together with the design, never to make a
-workflow edit pass. Each other test file covers one script module:
+workflow edit pass. `tests/test_models.py`, shared verbatim, holds
+every workflow's model choices, maps and defaults to
+`config/models.json` (section 5.4). Each other test file covers one
+script module:
 `test_apply`, `test_artifact_fetch`, `test_bot_evidence`,
 `test_bot_github`, `test_ledger`, `test_preflight`, `test_prepare`
 and `test_report`. The suite runs offline under `unittest` and needs
@@ -908,6 +927,7 @@ no credential; the `prek` hook runs it on every commit.
 .github/workflows/documentation.yaml     mkdocs to GitHub Pages
 prompt/task.md                           agent task, with replace markers
 config/bot.json                          App slug and allowed grants (§5.1)
+config/models.json                       shared: the models forms offer (§5.4)
 config/excluded-repos.txt                repositories the scan skips
 tools/copilot-cli/                       pinned CLI lockfile
 scripts/bot_github.py                    shared: gh wrapper (§7.1)
@@ -922,6 +942,7 @@ scripts/fence_walk.py                    the final fenced block (§15.4)
 scripts/report.py                        placeholder: report and ledger
 tests/test_<module>.py                   offline unittest suite
 tests/test_workflow.py                   workflow contract tests (§13)
+tests/test_models.py                     shared: model list contracts (§5.4)
 pyproject.toml, uv.lock                  Python tooling
 .pre-commit-config.yaml, .aislop/        lint hooks, aislop at 100
 docs/DESIGN.md                           this document
