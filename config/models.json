@@ -1,0 +1,9 @@
+{
+  "models": [
+    {"name": "Claude Opus 5.5", "id": "claude-opus-5.5"},
+    {"name": "Claude Fable 5.2", "id": "claude-fable-5.2"},
+    {"name": "Claude Sonnet 5.5", "id": "claude-sonnet-5.5"},
+    {"name": "GPT-6 Astra", "id": "gpt-6-astra"}
+  ],
+  "description": "The models every bot's dispatch forms offer, in the order they offer them. name is the display name a form shows; id is the identifier the Copilot CLI accepts. tests/test_models.py holds every workflow to this list. Change a model here first, then copy this file and the test to each bot verbatim."
+}

@@ -44,6 +44,7 @@ the same three placeholders and kept everything else.
 | `.github/workflows/documentation.yaml` | MkDocs build and GitHub Pages deployment                                                   | Keep                                                                          |
 | `prompt/task.md`                       | The agent's task, with `replace` markers and the verdict block                             | Replace the marked parts; keep the trust framing and the block                |
 | `config/bot.json`                      | The App slug the gate checks keys and tokens against, and the permissions the App may hold | Replace the slug; list what the bot's mints request                           |
+| `config/models.json`                   | The models every dispatch form offers, by display name and CLI identifier, in order        | Keep verbatim; change a model here in the template first                      |
 | `config/excluded-repos.txt`            | Repositories the scan skips                                                                | Adapt                                                                         |
 | `tools/copilot-cli/`                   | `package.json`, `package-lock.json` and `.npmrc` pinning the CLI                           | Keep; bump through the lockfile                                               |
 | `scripts/prepare.py`                   | Placeholder selection: writes `selection.json`, `matrix.json`, `selection-summary.md`      | Replace `select_targets`; keep the files and the entry shape                  |
@@ -56,6 +57,7 @@ the same three placeholders and kept everything else.
 | `scripts/preflight.py`                 | Run-time checks: workflow, config, credentials, App grants, App identity, token grants     | Keep verbatim                                                                 |
 | `scripts/ledger.py`                    | Run-to-run memory of handled targets                                                       | Keep verbatim; edit `RECORDED_VERDICTS` if the bot's verdict tokens differ    |
 | `scripts/bot_app.py`                   | Authentication as the App itself, to read its own record                                   | Keep verbatim                                                                 |
+| `tests/test_models.py`                 | Holds every workflow's model forms, maps and defaults to `config/models.json`              | Keep verbatim                                                                 |
 | `tests/`                               | Offline suite, one file per module, plus `test_workflow.py` pinning the workflow contracts | Keep; extend with the bot's own tests                                         |
 | `docs/`, `mkdocs.yml`                  | This documentation and the site configuration                                              | Replace with the bot's own; keep the structure                                |
 | `.pre-commit-config.yaml`, `.aislop/`  | The lint hooks and the `aislop` gate at threshold 100                                      | Keep                                                                          |
